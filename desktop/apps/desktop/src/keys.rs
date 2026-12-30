@@ -14,7 +14,7 @@
 //! | Cmd/Ctrl+W (no Shift, no Alt) | `requestCloseFocusedTab()`, else close the window | [`Hotkey::CloseTab`] |
 //! | Cmd/Ctrl+F (no Shift, no Alt) | `useTranscriptFind` | [`Hotkey::Find`] |
 //! | Cmd/Ctrl+Plus, Minus, 0 | the View menu of Electron (zoom) | [`Hotkey::Zoom`] |
-//! | Cmd/Ctrl+Shift+J | Settings | `mn_settings::on_key_capture` |
+//! | Cmd/Ctrl+, or Cmd/Ctrl+Shift+J | Settings | `mn_settings::on_key_capture` |
 //!
 //! Cmd/Ctrl+Shift+M ([`Hotkey::Mono`]) is new here: Mono, the blank screen with floating panels.
 //!

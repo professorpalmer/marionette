@@ -159,7 +159,7 @@ const SHORTCUTS: &[Shortcut] = &[
     Shortcut { id: "browser", label: "In-app browser", help: "In-app browser", icon: &GLOBE },
     Shortcut { id: "terminal", label: "Terminal (Ctrl/Cmd+`)", help: "Terminal (Ctrl/Cmd+`)", icon: &SQUARE_TERMINAL },
     Shortcut { id: "state", label: "CodeGraph, Wiki, MCP", help: "CodeGraph, Wiki, MCP", icon: &DATABASE },
-    Shortcut { id: "settings", label: "Settings", help: "Settings (Ctrl/Cmd+Shift+J)", icon: &SETTINGS },
+    Shortcut { id: "settings", label: "Settings", help: "Settings (Ctrl/Cmd+,)", icon: &SETTINGS },
 ];
 
 /// The color change on hover: `duration-fast` with the one easing curve.

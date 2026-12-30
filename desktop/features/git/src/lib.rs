@@ -212,7 +212,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         .child(top::<S>(&m))
         .child(middle::<S>(s, &m))
         .child(commit_box::<S>(s, &m))
-        .child(diff_pane::<S>(s, &m))
+        .children(m.sel.as_ref().map(|x| diff_pane::<S>(s, &m, x)))
 }
 
 /// Runs in each poll of the app: clears the state of the old repo after a repo change, and does
@@ -827,7 +827,7 @@ fn commit_box<S: ShellHost>(s: &S, m: &Model) -> El {
     } else if m.staged.is_empty() {
         "Nothing staged".to_owned()
     } else {
-        format!("{} files staged", m.staged.len())
+        format!("{} file{} staged", m.staged.len(), if m.staged.len() == 1 { "" } else { "s" })
     };
     let disabled = message.is_empty() || m.staged.is_empty() || posting;
     let label = text(if posting { "Committing..." } else { "Commit" }).key("label").font(ui(11.0, 500.0)).color(c.txt);
@@ -882,13 +882,11 @@ fn commit_box<S: ShellHost>(s: &S, m: &Model) -> El {
 
 // The diff pane: `h-1/2`, a title bar and the diff.
 
-fn diff_pane<S: ShellHost>(s: &S, m: &Model) -> El {
+/// The lower half, only while a file is selected: with none, the lists have the whole panel.
+fn diff_pane<S: ShellHost>(s: &S, m: &Model, sel: &Sel) -> El {
     let c = colors();
-    let title = match &m.sel {
-        Some(x) => format!("Diff: {} {}", data::file_name(&x.file), if x.staged { "(staged)" } else { "(unstaged)" }),
-        None => "No diff loaded".to_owned(),
-    };
-    let mut bar = row()
+    let title = format!("Diff: {} {}", data::file_name(&sel.file), if sel.staged { "(staged)" } else { "(unstaged)" });
+    let bar = row()
         .key("git-diff-bar")
         .w_full()
         .shrink_by(0.0)
@@ -900,9 +898,8 @@ fn diff_pane<S: ShellHost>(s: &S, m: &Model) -> El {
         .fill(c.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.edge)
         .border_layout()
-        .child(text(title.to_uppercase()).key("git-diff-title").font(caps(10.0, 400.0)).color(c.muted).nowrap().truncate());
-    if m.sel.is_some() {
-        bar = bar.child(
+        .child(text(title.to_uppercase()).key("git-diff-title").font(caps(10.0, 400.0)).color(c.muted).nowrap().truncate())
+        .child(
             el().key("git-diff-close")
                 .role("button")
                 .label("Clear diff view")
@@ -918,8 +915,7 @@ fn diff_pane<S: ShellHost>(s: &S, m: &Model) -> El {
                     set_wants(s, Vec::new());
                 }),
         );
-    }
-    let body = col().key("git-diff-content").w_full().padding(rem(0.75)).children(diff_body::<S>(s, m));
+    let body = col().key("git-diff-content").w_full().padding(rem(0.75)).children(diff_body::<S>(s, m, sel));
     col()
         .key("git-diff")
         .w_full()
@@ -934,15 +930,13 @@ fn diff_pane<S: ShellHost>(s: &S, m: &Model) -> El {
 
 /// The diff text of the selection, or the reason that there is none.
 enum DiffState {
-    None,
     Loading,
     Error(String),
     Text(String),
 }
 
-fn diff_state<S: ShellHost>(s: &S, sel: Option<&Sel>) -> DiffState {
+fn diff_state<S: ShellHost>(s: &S, sel: &Sel) -> DiffState {
     let sh = s.shell();
-    let Some(sel) = sel else { return DiffState::None };
     let path = sel.path();
     if sh.is_posting(APPLY_HUNK) {
         return DiffState::Loading;
@@ -964,11 +958,10 @@ fn diff_state<S: ShellHost>(s: &S, sel: Option<&Sel>) -> DiffState {
     }
 }
 
-fn diff_body<S: ShellHost>(s: &S, m: &Model) -> Vec<El> {
+fn diff_body<S: ShellHost>(s: &S, m: &Model, sel: &Sel) -> Vec<El> {
     let c = colors();
     let text_11 = |key: &str, words: String, ink: Color| text(words).key(key.to_owned()).font(ui(11.0, 400.0)).color(ink).wrap().w_full();
-    let diff = match diff_state(s, m.sel.as_ref()) {
-        DiffState::None => return vec![text_11("git-diff-none", "Select a changed file above to view its diff".into(), c.muted).font(ui(11.0, 400.0).italic())],
+    let diff = match diff_state(s, sel) {
         DiffState::Loading => return vec![text_11("git-diff-loading", "Generating diff view...".into(), c.muted)],
         DiffState::Error(e) => return vec![text_11("git-diff-error", data::one_line(&e), c.risk)],
         DiffState::Text(t) => t,
@@ -1253,7 +1246,7 @@ mod tests {
     #[test]
     fn each_selection_reads_its_own_diff() {
         fn state(h: &Host) -> DiffState {
-            diff_state(h, selection(h).as_ref())
+            diff_state(h, &selection(h).unwrap())
         }
         fn reply(h: &mut Host, out: &str) {
             let path = selection(h).unwrap().path();
