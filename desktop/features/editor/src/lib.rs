@@ -37,8 +37,6 @@ pub mod views;
 #[cfg(feature = "web")]
 pub mod web;
 
-pub use code::okaidia;
-
 /// `api.config()`: `repo` is the workspace root (Copy Path, Reveal).
 pub const CONFIG: &str = "/api/config";
 /// `api.writeFile(path, content)`. The backend ignores the query: with it, the reply is not the one
@@ -277,9 +275,9 @@ fn tracking() -> f32 {
 fn ui(size: f32, weight: f32) -> TextStyle {
     tokens::ui(size, weight).lh(size * 1.5).tracking(tracking())
 }
-/// `font-mono text-ui-<n>`. The face is the one Chromium picks from `MONO_STACK` (Menlo).
+/// `font-mono text-ui-<n>`.
 fn mono(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).family(code::CODE_FAMILY).lh(size * 1.5).tracking(tracking())
+    TextStyle::new(size, weight).family(tokens::MONO).lh(size * 1.5).tracking(tracking())
 }
 /// `rounded`: 0.25 rem.
 fn radius() -> f32 {
