@@ -68,7 +68,7 @@ while [ $# -gt 0 ]; do
     --engine) engine=${2:?--engine needs an app}; shift 2 ;;
     --arch) arch=${2:?--arch needs a value}; shift 2 ;;
     --bin) bin=${2:?--bin needs a file}; shift 2 ;;
-    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -84,6 +84,9 @@ case "$arch" in
   x64 | x86_64) arch=x64 clang_arch=x86_64 target=x86_64-apple-darwin ;;
   *) die "--arch is arm64 or x64, not '$arch'" ;;
 esac
+# An app with a part for the other chip has a good signature and does not work.
+for_arch() { lipo "$1" -verify_arch "$clang_arch" || die "$1 is not built for $arch"; }
+for_arch "$engine/Contents/MacOS/opencode-browser-engine"
 
 if [ -z "$bin" ]; then
   # The prebuilt Ghostty library: with it, cargo does not run Zig.
@@ -119,6 +122,7 @@ if [ -z "$bin" ]; then
   bin="$release/$EXE_NAME"
 fi
 [ -x "$bin" ] || die "no binary at $bin"
+for_arch "$bin"
 
 app="$out/$APP_NAME.app"
 echo "mac.sh: bundle $app ($version, $arch)"

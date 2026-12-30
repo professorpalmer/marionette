@@ -4,7 +4,7 @@
 #   curl -fsSL https://professorpalmer.github.io/marionette/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/install.sh | bash
 #
-# On Apple silicon and Linux x64 it installs the desktop app of the newest release.
+# On macOS 13 or later and on Linux x64 it installs the desktop app of the newest release.
 #
 # On other computers, or with MARIONETTE_FROM_SOURCE=1, it installs from source: it
 # clones the repo, builds a per-machine Python venv with `uv` (which brings its own

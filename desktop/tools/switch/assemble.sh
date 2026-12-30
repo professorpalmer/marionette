@@ -17,18 +17,30 @@ mac="$dir/$(package_file "$version" macos-arm64)"
 intel="$dir/$(package_file "$version" macos-x64)"
 windows="$dir/$(package_file "$version" windows-x64)"
 linux="$dir/$(package_file "$version" linux-x64)"
-for file in "$mac" "$windows" "$linux" "$intel" "$dir/Marionette-$version-arm64.dmg" "$dir/Marionette-$version-x64.dmg"; do [ -s "$file" ] || die "no $file"; done
+for file in "$mac" "$windows" "$linux" "$intel" "$dir/Marionette-$version-arm64.dmg" "$dir/Marionette-$version-x64.dmg"; do [ -f "$file" ] && [ -s "$file" ] || die "no $file"; done
 
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 rule='identifier "com.marionette.app" and anchor apple generic and certificate leaf[subject.OU] = ZDSDN9VC8M'
-for zip in "$mac" "$intel"; do
-  ditto -x -k "$zip" "$work/app"
-  app="$work/app/Marionette.app"
+# check_app PACKAGE ARCH: the app of PACKAGE, in $work/app
+check_app() {
+  local app="$work/app/Marionette.app"
   # Squirrel.Mac of the installed app takes only an app that meets this rule.
-  codesign --verify --deep --strict -R="$rule" "$app" || die "$zip: the installed app refuses this signature"
-  xcrun stapler validate -q "$app" || die "$zip: no Apple ticket"
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ] || die "$zip: another version"
+  codesign --verify --deep --strict -R="$rule" "$app" || die "$1: the installed app refuses this signature"
+  xcrun stapler validate -q "$app" || die "$1: no Apple ticket"
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version" ] || die "$1: another version"
+  lipo "$app/Contents/MacOS/marionette" -verify_arch "$2" || die "$1: not for $2"
   rm -rf "$work/app"
+}
+for arch in arm64 x86_64; do
+  zip=$mac image="$dir/Marionette-$version-arm64.dmg"
+  [ "$arch" = arm64 ] || zip=$intel image="$dir/Marionette-$version-x64.dmg"
+  ditto -x -k "$zip" "$work/app"
+  check_app "$zip" "$arch"
+  # The disk image is the file that a new user opens.
+  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/image" "$image" || die "$image does not open"
+  ditto "$work/image/Marionette.app" "$work/app/Marionette.app" || { hdiutil detach -quiet "$work/image"; die "$image: no app"; }
+  hdiutil detach -quiet "$work/image"
+  check_app "$image" "$arch"
 done
 for system in macos-arm64 macos-x64 linux-x64 windows-x64; do
   python3 - "$dir" "$system" "$version" <<'PY' || die "feed-$system.json does not match its package"
