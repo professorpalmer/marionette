@@ -89,42 +89,48 @@ const shot = (name) => {
 
 async function main() {
   say("old app:", exe, "version file says", version());
-  let main, offered, runs = 0, made = 0;
+  let main, offered, before, runs = 0, made = 0;
   // Up to v0.9.754 the app ends after its first setup on Windows and Linux, so a person starts it again.
   const start = () => spawn(exe, ["--remote-debugging-port=9333", ...(process.platform === "linux" ? ["--no-sandbox"] : [])],
     { detached: true, stdio: ["ignore", fs.openSync(path.join(out, "old.log"), "a"), fs.openSync(path.join(out, "old.err.log"), "a")] })
     .on("exit", (code) => { say("the old app ended:", code); if (!offered && ++runs < 3) start(); });
-  start();
-  for (let i = 0; i < 180 && !offered; i++) {
-    await sleep(5000);
-    if (i % 12 === 5) { say("waiting; chats:", chats().length); shot("old"); }
-    main = await page().catch(() => null);
-    if (!main) continue;
-    // A new user has no chat, so the test makes one.
-    if (!chats().length) {
-      if (++made > 5) fail(`the old app stores no chat in ${stateDir()}`);
-      const reply = await evaluate(main, `harnessIPC.postJSON("/api/sessions/create", { title: "Before the switch" })`).catch((e) => e.message);
-      say("new chat:", JSON.stringify(reply)?.slice(0, 200));
-      continue;
+  // The old app of a Mac quits 5 s after `apply`, also when macOS still unpacks and checks the update.
+  // Nothing is installed then, so a person opens it and tries again.
+  for (let tries = 1; version() !== want; tries++) {
+    if (tries > (MAC ? 3 : 1)) fail(`still version ${version()}`);
+    say("try", tries);
+    offered = false;
+    start();
+    for (let i = 0; i < 180 && !offered; i++) {
+      await sleep(5000);
+      if (i % 12 === 5) { say("waiting; chats:", chats().length); shot("old"); }
+      main = await page().catch(() => null);
+      if (!main) continue;
+      // A new user has no chat, so the test makes one.
+      if (!chats().length) {
+        if (++made > 5) fail(`the old app stores no chat in ${stateDir()}`);
+        const reply = await evaluate(main, `harnessIPC.postJSON("/api/sessions/create", { title: "Before the switch" })`).catch((e) => e.message);
+        say("new chat:", JSON.stringify(reply)?.slice(0, 200));
+        continue;
+      }
+      const reply = await evaluate(main, "harnessIPC.updates.check()", 60000).catch((e) => ({ error: e.message }));
+      say("check:", JSON.stringify(reply).slice(0, 400));
+      offered = reply?.available && reply.latest === want && reply.installerUpdateRequired;
     }
-    const reply = await evaluate(main, "harnessIPC.updates.check()", 60000).catch((e) => ({ error: e.message }));
-    say("check:", JSON.stringify(reply).slice(0, 400));
-    offered = reply?.available && reply.latest === want && reply.installerUpdateRequired;
+    shot("old-offers");
+    if (!offered) fail("the old app never offered the new version");
+    before ??= chats();
+    // What the window keeps in the Chromium storage comes over too.
+    const draft = JSON.stringify({ "switch-test": { text: "Not sent \u2192", at: 1 } });
+    await evaluate(main, `localStorage.setItem("pmharness.sound", "false"); localStorage.setItem("marionette.composerDrafts.v1", ${JSON.stringify(draft)})`);
+    await sleep(6000);
+    say("chats before:", before.join(" "), "in", stateDir());
+    // The page goes away while the app quits, so no answer is a good answer.
+    const reply = await evaluate(main, "harnessIPC.updates.apply()", 400000).catch((e) => ({ gone: e.message }));
+    say("apply:", JSON.stringify(reply).slice(0, 600));
+    if (reply?.ok === false) fail("the old app could not start the update");
+    for (let i = 0; i < (MAC ? 45 : 120) && version() !== want; i++) await sleep(2000);
   }
-  shot("old-offers");
-  if (!offered) fail("the old app never offered the new version");
-  const before = chats();
-  // What the window keeps in the Chromium storage comes over too.
-  const draft = JSON.stringify({ "switch-test": { text: "Not sent \u2192", at: 1 } });
-  await evaluate(main, `localStorage.setItem("pmharness.sound", "false"); localStorage.setItem("marionette.composerDrafts.v1", ${JSON.stringify(draft)})`);
-  await sleep(6000);
-  say("chats before:", before.join(" "), "in", stateDir());
-  // The page goes away while the app quits, so no answer is a good answer.
-  const reply = await evaluate(main, "harnessIPC.updates.apply()", 400000).catch((e) => ({ gone: e.message }));
-  say("apply:", JSON.stringify(reply).slice(0, 600));
-  if (reply?.ok === false) fail("the old app could not start the update");
-  for (let i = 0; i < 120 && version() !== want; i++) await sleep(2000);
-  if (version() !== want) fail(`still version ${version()}`);
   say("installed", want);
   let app = [];
   for (let i = 0; i < 90 && !app.length; i++) {
