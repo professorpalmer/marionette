@@ -99,6 +99,8 @@ fn plain_narration(text: &str) -> String {
     // The open marks: where their text starts, and where it ends up to now.
     let mut open: Vec<(usize, usize)> = Vec::new();
     let (mut done, mut code) = (0, false);
+    // Where the text of the last `[label][]` starts.
+    let mut collapsed = None;
     for (event, at) in TextMergeWithOffset::new(parser.into_offset_iter()) {
         if at.end <= done {
             continue;
@@ -138,6 +140,9 @@ fn plain_narration(text: &str) -> String {
                     from = if raw[line..from].trim().is_empty() { line } else { from };
                 }
                 edits.push((from..to, String::new()));
+                if let Tag::Link { link_type: LinkType::Collapsed, .. } | Tag::Image { link_type: LinkType::Collapsed, .. } = tag {
+                    collapsed = Some(to);
+                }
                 open.push((to, to));
             }
             Event::End(tag) => {
@@ -145,7 +150,7 @@ fn plain_narration(text: &str) -> String {
                 code &= !matches!(tag, pulldown_cmark::TagEnd::CodeBlock);
                 let mut end = at.start + part.trim_end_matches('\n').len();
                 // The parser leaves the `[]` of `[label][]` out.
-                if matches!(tag, pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) && raw[end..].starts_with("[]") {
+                if collapsed == Some(from) && matches!(tag, pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) && raw[end..].starts_with("[]") {
                     end += 2;
                 }
                 let marked = edits.iter().any(|(r, _)| r.end == from && !r.is_empty());
@@ -374,6 +379,7 @@ mod tests {
         assert_eq!(plain_narration("\n\nx  \n"), "x");
         assert_eq!(plain_narration("  # Title ##\n# C#\n#tag\n##\nx"), "Title\nC#\n#tag\n\nx");
         assert_eq!(plain_narration("see [a](https://x.y/a_(b)) and \"*hi*\"[](x.md)"), "see a and \"hi\"");
+        assert_eq!(plain_narration("[a](x.md)[] b"), "a[] b");
         assert_eq!(plain_narration("[d][] and [d]\n\n[d]: x.md"), "d and d");
         assert_eq!(plain_narration("See [the *doc*][d] now.\n\n[d]: x.md"), "See the doc now.");
         assert_eq!(plain_narration("Title\n===\n- # a\n- **b**  \n  c"), "Title\n- a\n- b\n  c");

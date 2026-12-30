@@ -621,6 +621,7 @@ pub fn unlink_dead(text: &str) -> String {
     let mut live = Vec::new();
     // The dead link that is open, and the end of its label up to now.
     let mut dead: Option<(Range<usize>, usize)> = None;
+    let mut collapsed = false;
     let mut images = 0;
     let mut line = None;
     for (event, at) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
@@ -634,9 +635,10 @@ pub fn unlink_dead(text: &str) -> String {
             _ => *line.get_or_insert(at.start),
         };
         match event {
-            Event::Start(Tag::Link { link_type: LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut, dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
+            Event::Start(Tag::Link { link_type: link_type @ (LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut), dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
                 let label = at.start + 1;
                 dead = Some((at, label));
+                collapsed = link_type == LinkType::Collapsed;
                 continue;
             }
             Event::Start(Tag::Link { .. }) => live.push(&text[at.clone()]),
@@ -646,7 +648,7 @@ pub fn unlink_dead(text: &str) -> String {
                 {
                     let label = &text[link.start + 1..end + n];
                     // The parser leaves the `[]` of `[label][]` out.
-                    if text[link.end..].starts_with("[]") {
+                    if collapsed && text[link.end..].starts_with("[]") {
                         link.end += 2;
                     }
                     // An empty line would end the paragraph.
@@ -869,6 +871,7 @@ mod tests {
         assert_eq!(unlink_dead("[x](bare.py)"), "x");
         assert_eq!(unlink_dead("[x](src/a.py)"), "[x](src/a.py)");
         assert_eq!(unlink_dead("a\n[](bare.py)\nb"), "a\n\u{200b}\nb");
+        assert_eq!(unlink_dead("[x](bare.py)[]"), "x[]");
         assert_eq!(unlink_dead("see [x][r], [r][] and [r]\n\n[r]: bare.py"), "see x, r and r\n\n[r]: bare.py");
         assert_eq!(unlink_dead("[x](b.py) [[a](bare.py)](src/a.py) [y](c/d.py)"), r"x \[a](src/a.py) [y](c/d.py)");
         assert_eq!(unlink_dead("[x](https://e.com/a)"), "[x](https://e.com/a)");
