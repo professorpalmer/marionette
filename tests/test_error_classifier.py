@@ -31,3 +31,14 @@ def test_completion_max_tokens_reject_is_not_overflow():
         400, "invalid max_tokens: exceeds the maximum allowed value"
     ) == ErrorClass.FATAL
     assert classify(None, "HTTP 400: max_tokens exceeds the maximum") == ErrorClass.FATAL
+
+
+def test_a_local_server_that_refuses_a_long_prompt_is_context_overflow():
+    llama = (
+        'HTTP 400: {"error":{"code":400,"message":"request (52011 tokens) exceeds the available '
+        'context size (32768 tokens), try increasing it","type":"exceed_context_size_error"}}')
+    vllm = "HTTP 400: The %s prompt (length 9000) is longer than the maximum model length of 8192."
+    assert classify(400, llama) == ErrorClass.CONTEXT_OVERFLOW
+    assert classify(400, vllm % "decoder") == ErrorClass.CONTEXT_OVERFLOW
+    # A picture that is too large: a smaller history does not fix it.
+    assert classify(400, vllm % "encoder") == ErrorClass.FATAL
