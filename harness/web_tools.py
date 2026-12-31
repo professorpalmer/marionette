@@ -563,18 +563,16 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
             return f"Error: Path is a directory: {path_or_url}"
 
         reader = pypdf.PdfReader(path_or_url)
-        text_parts = []
-        total_chars = -1  # The first page has no newline before it.
+        extracted = None
         for page in reader.pages:
             page_text = page.extract_text() or ""
-            text_parts.append(page_text)
-            total_chars += 1 + len(page_text)
-            if total_chars > 12000:
+            # The limit counts the clean text, and a key can go over the end of a page.
+            extracted = redact_key_shapes(page_text if extracted is None else f"{extracted}\n{page_text}")
+            if len(extracted) > 12000:
                 break
 
-        extracted = redact_key_shapes("\n".join(text_parts))
-        total_chars = len(extracted)
-        if total_chars > 12000:
+        extracted = extracted or ""
+        if len(extracted) > 12000:
             extracted = extracted[:12000] + "\n\n... (PDF content truncated to 12000 characters) ..."
         return replace_lone_surrogates(extracted)
     except Exception as e:

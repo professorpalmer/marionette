@@ -8,6 +8,7 @@ driver reports that itself.
 from __future__ import annotations
 
 import json
+import re
 import string
 from typing import Optional
 
@@ -22,18 +23,18 @@ def _refuse_constant(name: str) -> None:
 
 def _is_cut(error: json.JSONDecodeError) -> bool:
     """True when the text stops in the middle, so only its end is missing."""
-    rest = error.doc[error.pos:].rstrip()
+    rest = error.doc[error.pos:]
     if error.msg == "Extra data":
         return False
-    if not rest or error.msg.startswith("Unterminated string"):
+    if not rest.strip() or error.msg.startswith("Unterminated string"):
         return True
     if error.msg.startswith("Invalid \\"):  # Only the escape of a character by its number can be cut.
-        digits = error.doc[error.pos + 1:]
-        return "u" in error.msg and len(digits) < 5 and all(c in string.hexdigits for c in digits)
+        return "u" in error.msg and len(rest) < 6 and all(c in string.hexdigits for c in rest[1:])
     if error.msg == "Expecting value":
         return rest == "-" or any(word.startswith(rest) for word in ("true", "false", "null"))
-    # The number 1.5e+3 in the middle: after its first digits.
-    return error.doc[error.pos - 1].isdigit() and rest in (".", "e", "E", "e+", "e-", "E+", "E-")
+    # The number 1.5e+3 in the middle: the error is after its first digits.
+    number = error.doc[len(error.doc[:error.pos].rstrip("0123456789.eE+-")):error.pos] + rest
+    return rest[0] in ".eE" and re.fullmatch(r"-?(?:0|[1-9]\d*)(?:\.|(?:\.\d+)?[eE][+-]?)", number) is not None
 
 
 def settle_tool_arguments(raw: object) -> Optional[str]:

@@ -43,6 +43,11 @@ def _slug(text: str) -> str:
     return slug
 
 
+def _words(text: str) -> List[str]:
+    """The words of a rule without the marks at their ends."""
+    return [word for word in (word.strip(",;:?!.\"'()") for word in _plain(text).split()) if word]
+
+
 @dataclass
 class Rule:
     text: str                 # the constraint, terse and imperative
@@ -135,8 +140,8 @@ class RuleStore:
     def exists_similar(self, text: str) -> Optional[str]:
         """The slug of the rule with the same words. Another word can turn the meaning
         ("always", "never"), so such a rule goes to the user."""
-        slug = _slug(text) if _plain(text) else ""
-        return next((r.slug for r in self.list() if r.slug == slug), None)
+        slug, words = _slug(text), _words(text)
+        return next((r.slug for r in self.list() if words and (r.slug == slug or _words(r.text) == words)), None)
 
     def remove(self, slug: str) -> bool:
         with self._lock:
