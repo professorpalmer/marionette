@@ -1228,9 +1228,18 @@ class ToolDispatchMixin:
             return False, "exception", str(e)
 
     def _do_web_fetch(self, act: PilotAction) -> tuple[bool, str, str]:
+        from .api.redaction import redact_secret_text
+        from .command_jobs import save_result_text
         from .web_tools import web_fetch
+
+        def save(text: str) -> str:
+            # The same call can give another page later, so the name has both.
+            name = hashlib.sha256(f"{act.tool_call_id}\n{act.url}".encode("utf-8", "replace")).hexdigest()[:16]
+            uri, path = save_result_text(self, f"page-{name}", redact_secret_text(text), len(text))
+            return uri or path
+
         try:
-            result_text = web_fetch(act.url)
+            result_text = web_fetch(act.url, save=save)
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)

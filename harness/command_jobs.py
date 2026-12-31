@@ -935,36 +935,38 @@ def spill_oversized_command_output(
     persisted = redact(text)
     meta["output_preview"] = _bounded_preview(persisted)
 
+    meta["spill_uri"], meta["spill_path"] = save_result_text(session, result_id, persisted, len(text))
+    return meta
+
+
+def save_result_text(session: Any, result_id: str, persisted: str, chars: int) -> tuple:
+    """Write *persisted* to the result store: ``(spill uri, path)``, "" for a part that failed."""
     state_dir = (
         getattr(session, "_state_dir_or_tempdir", None)
         or getattr(session, "state_dir", None)
         or ""
     )
     if not state_dir:
-        return meta
+        return "", ""
     session_id = str(getattr(session, "harness_session_id", "") or "")
     try:
-        from harness.context_budget import spill_to_disk
+        from harness.context_budget import _index_hash, spill_to_disk
         from harness.spill_registry import register_spill, spill_uri
 
         path = spill_to_disk(persisted, result_id, state_dir, dedupe=False, session_id=session_id)
         uri = spill_uri(session_id, result_id) if session_id else None
         if uri and path:
-            from harness.context_budget import _index_hash
-
             register_spill(
                 state_dir=state_dir,
                 session_id=session_id,
                 tool_call_id=result_id,
                 path=path,
-                chars=len(text),
+                chars=chars,
                 content_hash=_index_hash(hashlib.sha256(persisted.encode("utf-8")).hexdigest(), session_id),
             )
-        meta["spill_uri"] = uri or ""
-        meta["spill_path"] = path or ""
+        return uri or "", path or ""
     except Exception:
-        pass
-    return meta
+        return "", ""
 
 
 def _hidden_errors(text: str, kept: int) -> str:

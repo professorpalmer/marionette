@@ -7,7 +7,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import html.parser
-from typing import Optional
+from typing import Callable, Optional
 
 from harness.url_safety import (
     _strip_zone_id,
@@ -399,9 +399,21 @@ def web_search(query: str, timeout: int = 10) -> str:
         return f"Error searching the web: {redact_userinfo(e)}"
 
 
-def _truncate(text: str, source_url: str) -> str:
+def _truncate(text: str, source_url: str, save: Optional[Callable[[str], str]] = None) -> str:
+    """The first part of a long page. *save* keeps the whole text and gives its address."""
     if len(text) <= WEB_FETCH_LIMIT:
         return text
+    address = save(text) if save is not None else ""
+    if address:
+        shown = text[:WEB_FETCH_LIMIT]
+        # The cut is inside this line, so it is the first one that is not complete.
+        line = shown.count("\n") + 1
+        return shown + (
+            f"\n\n... [the page has {len(text):,} characters and {text.count(chr(10)) + 1:,} lines; "
+            f"only the first {WEB_FETCH_LIMIT:,} characters are above. The text above does not show what "
+            f"the rest says. The whole page is at {address}: use read_file on it with start_line {line} "
+            "before you conclude that something is not there]"
+        )
     hint = (
         f"\n\n... (truncated to {WEB_FETCH_LIMIT} chars). To read more, fetch a more "
         "specific URL -- e.g. a raw file on raw.githubusercontent.com, or a "
@@ -410,7 +422,7 @@ def _truncate(text: str, source_url: str) -> str:
     return text[:WEB_FETCH_LIMIT] + hint
 
 
-def _fetch_one(url: str, timeout: int) -> str:
+def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], str]] = None) -> str:
     ok, reason, pinned_ip = is_safe_url_pinned(url)
     if not ok:
         return f"Refused to fetch web page: unsafe URL ({reason})."
@@ -445,26 +457,26 @@ def _fetch_one(url: str, timeout: int) -> str:
 
         if "application/json" in content_type:
             text = raw_bytes.decode("utf-8", errors="replace") + truncation_note
-            return _truncate(text, url)
+            return _truncate(text, url, save)
 
         # Raw text/markdown (e.g. raw.githubusercontent.com) needs no HTML parse.
         is_markup = "text/html" in content_type or "xml" in content_type
         text_body = raw_bytes.decode("utf-8", errors="replace") + truncation_note
         if not is_markup:
-            return _truncate(text_body, url)
+            return _truncate(text_body, url, save)
 
         parser = HTMLToTextParser()
         parser.feed(text_body)
         parser.close()
-        return _truncate(parser.get_text(), url)
+        return _truncate(parser.get_text(), url, save)
 
 
-def web_fetch(url: str, timeout: int = 12) -> str:
+def web_fetch(url: str, timeout: int = 12, save: Optional[Callable[[str], str]] = None) -> str:
     candidates = github_fetch_candidates(url)
     last_error = None
     for candidate in candidates:
         try:
-            text = _fetch_one(candidate, timeout)
+            text = _fetch_one(candidate, timeout, save)
             if text and text.strip():
                 return text
         except Exception as e:  # try the next candidate (e.g. 404 on main -> master)
