@@ -35,3 +35,28 @@ def _run(tmp_path, monkeypatch, pilot_cls, steps, every="10"):
 
 def test_local_pilot_compacts_every_n_steps(tmp_path, monkeypatch):
     assert _run(tmp_path, monkeypatch, LocalFakePilot, 7, every="3") == [(True, False), (True, False)]
+
+
+def test_a_long_turn_compacts_at_the_limit_and_not_at_each_step(tmp_path, monkeypatch):
+    """No step limit stops a turn, so its history must not grow until the provider refuses it."""
+    monkeypatch.delenv("HARNESS_LOCAL_TURN_SPLIT_STEPS", raising=False)
+    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path))
+    cfg.repo = str(tmp_path)
+    session = ConversationalSession(cfg)
+    session.pilot = FakePilot([
+        json.dumps({"say": f"Step {i}", "actions": [{"kind": "list_dir", "path": f"d{i}"}]}) for i in range(6)
+    ] + [json.dumps({"say": "Done.", "actions": []})])
+    # The size before each step. The compaction at step 2 does not help.
+    sizes = [100, 700, 760, 770, 780, 900, 300]
+    monkeypatch.setattr(session, "active_context_limit", lambda: 1000)
+    monkeypatch.setattr(session, "_estimate_context_tokens", lambda: sizes[session.pilot.current_turn])
+    compacted = []
+
+    def record(force=False, emergency=False):
+        compacted.append((session.pilot.current_turn, force))
+        return iter(())
+
+    monkeypatch.setattr(session, "_maybe_compact_history", record)
+    list(session.send("go"))
+    # The start of the turn, the limit of 750, and again after more than 10% of growth.
+    assert compacted == [(0, False), (2, False), (5, False)]
