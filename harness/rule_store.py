@@ -21,7 +21,7 @@ from typing import List, Optional
 
 from .secure_files import keep_unreadable
 from .skill_store import _ascii_words, _digest, _slug as _filename_slug
-from .text_clean import COMMON_PROSE_WORDS, replace_lone_surrogates_in_json
+from .text_clean import replace_lone_surrogates_in_json
 
 RULES_PATH = Path(os.path.expanduser("~/.pmharness/rules.json"))
 STATES = ("pending", "active", "archived")
@@ -41,17 +41,6 @@ def _slug(text: str) -> str:
         # The slug lost a symbol: "use C++" and "use C#" are two rules.
         slug = f"{slug}-{_digest(plain)}"
     return slug
-
-
-def _words(text: str) -> tuple[set[str], set[str]]:
-    """The long words of a rule in any script, and the short ones that can name
-    a thing, such as "C++" and "Go". Words such as "to" and "the" are not in the short ones."""
-    text = re.sub("['\u2019]", "", _plain(text))  # "don't" is one word.
-    words = set("".join(
-        c if c in "+#" or unicodedata.category(c)[0] in "LMN" else " " for c in text).split())
-    words = {word for word in words if word.strip("+#")}
-    short = {word for word in words if len(word.rstrip("+#")) < 3}
-    return words - short, short - (COMMON_PROSE_WORDS - {"go"})
 
 
 @dataclass
@@ -143,24 +132,11 @@ class RuleStore:
             self._save(rules)
         return hit
 
-    def exists_similar(self, text: str, threshold: float = 0.6) -> Optional[str]:
-        plain = _plain(text)
-        if not plain:
-            return None
-        ctoks, cshort = _words(text)
-        slug = _slug(text)
-        for r in self.list():
-            # A rule with the same slug would take its place, and its state.
-            if _plain(r.text) == plain or r.slug == slug:
-                return r.slug
-            stoks, sshort = _words(r.text)
-            if cshort - sshort and sshort - cshort:
-                # Each names another thing: "use C" and "use Go".
-                continue
-            inter = len(ctoks & stoks); union = len(ctoks | stoks)
-            if union and inter / union >= threshold:
-                return r.slug
-        return None
+    def exists_similar(self, text: str) -> Optional[str]:
+        """The slug of the rule with the same words. Another word can turn the meaning
+        ("always", "never"), so such a rule goes to the user."""
+        slug = _slug(text) if _plain(text) else ""
+        return next((r.slug for r in self.list() if r.slug == slug), None)
 
     def remove(self, slug: str) -> bool:
         with self._lock:

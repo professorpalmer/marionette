@@ -8,6 +8,7 @@ driver reports that itself.
 from __future__ import annotations
 
 import json
+import string
 from typing import Optional
 
 # The one key of the arguments of a call that the model must write again.
@@ -26,8 +27,9 @@ def _is_cut(error: json.JSONDecodeError) -> bool:
         return False
     if not rest or error.msg.startswith("Unterminated string"):
         return True
-    if error.msg.startswith("Invalid \\"):  # An escape: is the end of its string there?
-        return '"' not in rest
+    if error.msg.startswith("Invalid \\"):  # Only the escape of a character by its number can be cut.
+        digits = error.doc[error.pos + 1:]
+        return "u" in error.msg and len(digits) < 5 and all(c in string.hexdigits for c in digits)
     if error.msg == "Expecting value":
         return rest == "-" or any(word.startswith(rest) for word in ("true", "false", "null"))
     # The number 1.5e+3 in the middle: after its first digits.

@@ -179,7 +179,7 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
         
     if verdict in ("duplicate", "update"):
         slug = parsed.get("slug")
-        if not isinstance(slug, str) or slug not in shortlist_slugs:
+        if not isinstance(slug, str) or slug.strip() not in shortlist_slugs:
             return {"verdict": "new", "slug": ""}
             
     return parsed

@@ -572,7 +572,8 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
             if total_chars > 12000:
                 break
 
-        extracted = "\n".join(text_parts)
+        extracted = redact_key_shapes("\n".join(text_parts))
+        total_chars = len(extracted)
         if total_chars > 12000:
             extracted = extracted[:12000] + "\n\n... (PDF content truncated to 12000 characters) ..."
         return replace_lone_surrogates(extracted)

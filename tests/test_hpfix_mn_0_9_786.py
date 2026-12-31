@@ -20,6 +20,7 @@ from harness.hash_edit import HashEditOp, apply_hash_edits
 from pmharness.drivers.tool_args import settle_tool_arguments
 from harness.pilot import INVALID_ACTION_KIND, from_wire, parse_tool_calls
 from harness.progress_frames import collapse_progress
+from harness.rule_store import Rule, RuleStore
 from harness.skill_store import Skill, SkillStore
 
 
@@ -146,6 +147,11 @@ def test_distill_keeps_an_archived_skill(tmp_path, monkeypatch):
 
     store = SkillStore(root=str(tmp_path))
     store.save(Skill(name="Fix foo", body="old steps", state="archived", source="manual"))
+    rules = RuleStore(path=str(tmp_path / "rules.json"))
+    rules.add(Rule(text="Always use tabs in Python files", state="active"))
+    assert rules.exists_similar("always use tabs in python files.") == rules.list()[0].slug
+    for other in ("Never use tabs in Python files", "Always use tabs in Go files", ""):
+        assert rules.exists_similar(other) is None, other
     findings = [{"type": "finding", "headline": "foo breaks on start"}] * 5
     reply = {"name": "Fix bar", "description": 5, "body": "", "cue": "foo breaks", "evidence": ["foo breaks on start"]}
     pilot = SimpleNamespace(complete=lambda *_a, **_k: SimpleNamespace(text=json.dumps(reply)))
@@ -215,7 +221,7 @@ def test_arguments_of_a_tool_call():
     assert call("list_dir", "  ").kind == "list_dir"
     assert "write_file needs: path, content" in call("Write File", '{"path": "a"}').content
     assert "one JSON object" in call("list_dir", ["a"]).content and "one JSON object" in call("list_dir", "[1]").content
-    for text in ('{"path": "a"} and more', '{"path": "a"} 1', '{"path": NaN}', '{"path": abc', '{"path": "\\q"}', '{"path": b', '{"path": "a",]', '{"path": "a "b" c"}'):
+    for text in ('{"path": "a"} and more', '{"path": "a"} 1', '{"path": NaN}', '{"path": abc', '{"path": "\\q', '{"path": "\\u00zz', '{"path": b', '{"path": "a",]', '{"path": "a "b" c"}'):
         assert "not valid JSON" in call("list_dir", text).content, text
     whole = '{"a": "x \\u00e9 \\" y", "b": [true, false, null, -1.5e+30], "c": {"d": "\\\\"}}'
     for end in range(1, len(whole)):
