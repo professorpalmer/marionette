@@ -407,16 +407,20 @@ _SAVED_LINE_CHARS = 2000
 _LONG_LINE = re.compile(r"[^\n]{%d}(?=[^\n])" % _SAVED_LINE_CHARS)
 
 
-def _truncate(text: str, source_url: str, save: Optional[Callable[[str], tuple]] = None) -> str:
-    """The first part of a long page. *save* keeps the whole text and gives its address and the kept text."""
+def _truncate(text: str, source_url: str, save: Optional[Callable[[str], str]] = None) -> str:
+    """The first part of a long page. *save* keeps the whole text and gives its address."""
     if len(text) <= WEB_FETCH_LIMIT:
         return text
-    lined, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", text)
-    address, kept = save(lined) if save is not None else ("", "")
+    from harness.api.redaction import redact_key_shapes
+
+    # The text above the cut is the start of the saved copy, so the line number is right for both.
+    text, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", redact_key_shapes(text))
+    if len(text) <= WEB_FETCH_LIMIT:
+        return text
+    address = save(text) if save is not None else ""
     if address:
         note = f"Lines are split after {_SAVED_LINE_CHARS:,} characters there. " if splits else ""
-        # The line number must be right for the kept text.
-        shown, text = kept[:WEB_FETCH_LIMIT], kept
+        shown = text[:WEB_FETCH_LIMIT]
         # The cut is inside this line, so it is the first one that is not complete.
         line = shown.count("\n") + 1
         return shown + (
@@ -458,7 +462,7 @@ def _page_text(raw: bytes, content_type: str, is_markup: bool) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], tuple]] = None) -> str:
+def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], str]] = None) -> str:
     ok, reason, pinned_ip = is_safe_url_pinned(url)
     if not ok:
         return f"Refused to fetch web page: unsafe URL ({reason})."
@@ -503,7 +507,7 @@ def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], tuple]] = 
         return _truncate(parser.get_text(), url, save)
 
 
-def web_fetch(url: str, timeout: int = 12, save: Optional[Callable[[str], tuple]] = None) -> str:
+def web_fetch(url: str, timeout: int = 12, save: Optional[Callable[[str], str]] = None) -> str:
     candidates = github_fetch_candidates(url)
     last_error = None
     for candidate in candidates:

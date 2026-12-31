@@ -19,6 +19,7 @@ untouched. The functions never raise.
 """
 from __future__ import annotations
 
+import itertools
 import ntpath
 import os
 import posixpath
@@ -105,10 +106,14 @@ def _skip_env_assignments(tokens: List[str]) -> int:
 
 def _has_shell_control(text: str) -> bool:
     """True for more than one simple command: a pipe, a list, a redirect to a file, a second line."""
-    if "`" in text or "$(" in text:
-        return True
-    bare = re.sub(r"\d?>&\d", "", _QUOTED.sub("_", text.strip()))
-    return re.search(r"[|;&<>()\n]", bare) is not None
+    def runs(quoted: "re.Match") -> str:
+        # Only double quotes let the shell run a command inside them.
+        word = quoted.group(0)
+        inside = re.sub(r"\\.", "", word, flags=re.DOTALL)
+        return "`" if word[0] == '"' and ("`" in inside or "$(" in inside) else "_"
+
+    bare = re.sub(r"\d?>&\d", "", _QUOTED.sub(runs, text.strip()))
+    return re.search(r"[|;&<>()`\n]", bare) is not None
 
 
 def _join_shell(tokens: List[str]) -> str:
@@ -221,8 +226,9 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
         return _identity(text, workspace, tokens)
 
     if _is_bare(program_token, _NODE_CLIENTS):
-        # Also "--prefix=frontend" and "-Cfrontend".
-        if any(token.split("=", 1)[0] in _NODE_DIR_FLAGS or token.startswith("-C") for token in tokens[prog_idx + 1 :]):
+        # Also "--prefix=frontend" and "-Cfrontend". The words after "--" belong to the script.
+        own = itertools.takewhile(lambda token: token != "--", tokens[prog_idx + 1 :])
+        if any(token.split("=", 1)[0] in _NODE_DIR_FLAGS or token.startswith("-C") for token in own):
             return _identity(text, workspace, tokens)
         root_pkg = os.path.join(workspace, "package.json") if workspace else ""
         webapp_pkg = (

@@ -486,7 +486,8 @@ class SkillStore:
             return sk
 
     def propose_update(self, slug: str, new_body: str, new_name: str = "", new_description: str = "", source: str = "",
-                       cue: str = "", evidence: Optional[List[str]] = None) -> Skill:
+                       cue: str = "", evidence: Optional[List[str]] = None,
+                       provenance_session: str = "", provenance_job: str = "") -> Skill:
         with self._lock:
             existing = self.get(slug)
             if not existing:
@@ -504,6 +505,8 @@ class SkillStore:
                 supersedes=root_slug,
                 cue=cue,
                 evidence=list(evidence or []),
+                provenance_session=provenance_session,
+                provenance_job=provenance_job,
             )
             # Stable slug ({root}-patch): re-proposing overwrites the same pending
             # patch rather than creating a new one each time.

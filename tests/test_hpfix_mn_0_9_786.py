@@ -16,7 +16,7 @@ from harness.command_policy import classify_command, suggested_amendment
 from harness.command_preflight import resolve_command_preflight
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession, strip_turn_context_trailer
-from harness.hash_edit import HashEditOp
+from harness.hash_edit import HashEditOp, apply_hash_edits
 from harness.pilot import INVALID_ACTION_KIND, from_wire, parse_tool_calls
 from harness.progress_frames import collapse_progress
 from harness.skill_store import Skill, SkillStore
@@ -48,6 +48,7 @@ def test_the_guard_sees_each_spelling_of_a_forced_push_and_a_piped_download():
 def test_the_safer_push_is_a_valid_command():
     assert suggested_amendment("git push -uf origin main") == "git push -u --force-with-lease origin main"
     assert suggested_amendment("git push --force && rm -f x") == "git push --force-with-lease && rm -f x"
+    assert suggested_amendment("x=$(git push -f)") == "x=$(git push --force-with-lease)"
     assert suggested_amendment("git push -f; git push origin -f x") == "git push --force-with-lease; git push origin --force-with-lease x"
     for command in ("git push --force-if-includes origin main", 'git push -o "note -f" origin', "git push -o -f origin", "git push -qo -f"):
         assert suggested_amendment(command) is None, command
@@ -66,7 +67,9 @@ def test_an_interpreter_change_leaves_the_rest_of_the_command_to_the_shell(tmp_p
     web.mkdir()
     (web / "package.json").write_text("{}", encoding="utf-8")
     assert resolve_command_preflight("npm test", str(tmp_path))["rewritten"]
-    for command in ("npm --prefix=frontend test", "npm -Cfrontend test", "npm test|tee log.txt", "npm test;cd x"):
+    for command in ("npm test -- -Coverage", "npm test -- -t 'a `b` $(c) | d'"):
+        assert resolve_command_preflight(command, str(tmp_path))["rewritten"], command
+    for command in ('npm test "$(ls)"', 'npm test "`ls`"', "npm --prefix=frontend test", "npm -Cfrontend test", "npm test|tee log.txt", "npm test;cd x"):
         assert not resolve_command_preflight(command, str(tmp_path))["rewritten"], command
 
 
@@ -135,7 +138,7 @@ def test_memory_refine_and_skill_answers(session, tmp_path, monkeypatch):
     assert store.admit(skill.slug, "human-b")["active"]
 
 
-def test_distill_keeps_an_archived_skill(tmp_path, monkeypatch):
+def test_distill_keeps_an_archived_skill(tmp_path):
     from harness import skill_distiller
 
     store = SkillStore(root=str(tmp_path))
@@ -144,11 +147,16 @@ def test_distill_keeps_an_archived_skill(tmp_path, monkeypatch):
     reply = {"name": "Fix bar", "description": 5, "body": "", "cue": "foo breaks", "evidence": ["foo breaks on start"]}
     pilot = SimpleNamespace(complete=lambda *_a, **_k: SimpleNamespace(text=json.dumps(reply)))
     assert skill_distiller.distill_session(pilot, "fix bar", findings, store)["reason"] == "no body"
-    monkeypatch.setattr(skill_distiller, "_parse_envelope", lambda _text: skill_distiller.Candidate(
-        name="Fix foo", description="d", body="1. new steps", cue="foo breaks", evidence=["foo breaks on start"]))
+    reply.update(name="Fix foo", body="1. new\nsteps")
+    pilot = SimpleNamespace(harness_session_id="maker", complete=lambda *_a, **_k: SimpleNamespace(
+        text="In {short}: " + json.dumps(reply).replace("\\n", "\n") + " and {more}"))
     result = skill_distiller.distill_session(pilot, "fix foo", findings, store)
     assert "archived" in result.get("reason", ""), result
     assert store.get("fix-foo").body.strip() == "old steps"
+    store.save(Skill(name="Fix foo", body="old steps", state="active", source="manual"))
+    patch = skill_distiller.distill_session(pilot, "fix foo", findings, store)["slug"]
+    assert store.get(patch).body.strip() == "1. new\nsteps"
+    assert store.admit(patch, "maker")["support"] == 0
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the paths are under /tmp")
@@ -185,6 +193,9 @@ def test_arguments_of_a_tool_call():
     edit = from_wire("edit_file", {"path": "a", "old_str": 1, "new_str": 0})
     assert (edit.old_str, edit.new_str) == ("1", "0")
     assert HashEditOp.from_dict({"op": "delete", "anchor": 5}).anchor == "5"
+    for new in ("a\n\n", "a\n", "a"):
+        insert = HashEditOp.from_dict({"op": "insert", "after_line": 0, "text": new})
+        assert apply_hash_edits("", [insert])[0] == new
     for raw in ({"op": 5}, "delete"):
         with pytest.raises(ValueError):
             HashEditOp.from_dict(raw)
@@ -194,7 +205,8 @@ def test_arguments_of_a_tool_call():
 
     assert call("list_dir", "  ").kind == "list_dir"
     assert "write_file needs: path, content" in call("Write File", '{"path": "a"}').content
-    for text in ('{"path": "a"} and more', '{"path": "a",]', '{"path": "a "b" c"}'):
+    assert "one JSON object" in call("list_dir", ["a"]).content and "one JSON object" in call("list_dir", "[1]").content
+    for text in ('{"path": "a"} and more', '{"path": "a"} 1', '{"path": NaN}', '{"path": "a",]', '{"path": "a "b" c"}'):
         assert "not valid JSON" in call("list_dir", text).content, text
     for text in ('{"path": "a', '{"path": tr', '{"path": -', '{"path": 1.', '{"path": "a\\u00', '{"path": {"a": 1}', '{"path"'):
         broken = call("list_dir", text)
@@ -260,6 +272,7 @@ def test_web_pages(session, monkeypatch):
     # The line number is right for the saved copy, in which a private key is one line.
     key = "-----BEGIN PRIVATE KEY-----\n" + "QUJD\n" * 40 + "-----END PRIVATE KEY-----\n"
     _, _, text = fetch("text/plain", (key + "".join(f"line {i} {'x' * 60}\n" for i in range(900))).encode())
+    assert "the page has" not in fetch("text/plain", f"{'a ' * 4000}\nsk-1{'b' * 9000}\nend".encode())[2]
     start = int(text.rsplit("start_line ", 1)[1].split(" ")[0])
     address = text.rsplit("whole page is at ", 1)[1].split(": use")[0]
     _, _, rest = session._do_read_file(SimpleNamespace(path=address, start_line=start, limit=1, arguments={}))

@@ -18,6 +18,10 @@ _NEAR_CHARS = 40
 _CUT_END = re.compile(r"(?:-|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|\.|[eE][+-]?|\\?u?[0-9a-fA-F]{0,3})?")
 
 
+def _refuse_constant(name: str) -> None:
+    raise json.JSONDecodeError(f"{name} is no JSON value", name, 0)
+
+
 def settle_tool_arguments(raw: object) -> Optional[str]:
     """*raw* as valid JSON, or None when the text stops in the middle.
 
@@ -28,7 +32,7 @@ def settle_tool_arguments(raw: object) -> Optional[str]:
     if not text.strip():
         return text
     try:
-        json.loads(text)
+        json.loads(text, parse_constant=_refuse_constant)
         return text
     except ValueError:
         pass
@@ -37,11 +41,12 @@ def settle_tool_arguments(raw: object) -> Optional[str]:
     try:
         # Control characters such as a raw line break or a tab are the only
         # thing that ``strict=False`` permits.
-        return json.dumps(json.loads(text, strict=False), ensure_ascii=False)
+        return json.dumps(json.loads(text, strict=False, parse_constant=_refuse_constant), ensure_ascii=False)
     except json.JSONDecodeError as error:
-        at = error.pos
+        at = error.pos if error.doc == text else text.find(error.doc)
         # A cut text has its error at the end, or in the last value or escape.
-        if error.msg.startswith("Unterminated string") or _CUT_END.fullmatch(text.rstrip(), at):
+        cut = error.msg.startswith("Unterminated string") or _CUT_END.fullmatch(text.rstrip(), at)
+        if cut and error.msg != "Extra data":
             return None
         near = text[max(0, at - _NEAR_CHARS):at + _NEAR_CHARS]
         return json.dumps({BROKEN_ARGUMENTS_KEY: {"reason": error.msg, "near": near}}, ensure_ascii=False)

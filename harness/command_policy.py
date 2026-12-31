@@ -670,7 +670,7 @@ def guard_destructive_command(command: str) -> CommandVerdict:
 # (`--force` / `-f`, but not `--force-with-lease`) → `--force-with-lease`.
 # One push up to the end of its command, so the flags of the next command stay.
 _GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b", re.IGNORECASE)
-_PUSH_WORD = re.compile(r"""\s+|[;|&\n]|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&"'\\])+|.""", re.DOTALL)
+_PUSH_WORD = re.compile(r"""\s+|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&()`"'\\])+|.""", re.DOTALL)
 _SHORT_FORCE = re.compile(r"-([unvqd46]*)f([unvqdf46]*)")
 
 
@@ -682,7 +682,7 @@ def _push_with_lease(cmd: str, start: int) -> tuple:
     out, at, is_value = [], start, False
     while at < len(cmd):
         word = _PUSH_WORD.match(cmd, at).group(0)
-        if word in (";", "|", "&") or "\n" in word:
+        if word in tuple(";|&()`") or word.isspace() and "\n" in word:
             break
         at += len(word)
         short = _SHORT_FORCE.fullmatch(word)

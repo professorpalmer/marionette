@@ -138,24 +138,6 @@ CLASSIFY_SYSTEM = (
 )
 
 
-def _parse_classify_response(text: str) -> Optional[dict]:
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    raw = text[start:end + 1]
-    try:
-        obj = json.loads(raw)
-    except json.JSONDecodeError:
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(raw))
-        except json.JSONDecodeError:
-            return None
-    if not isinstance(obj, dict):
-        return None
-    return obj
-
-
 def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
     """Ask pilot to classify candidate against the shortlist of existing skills.
     Returns the parsed classification dict or a fallback dict."""
@@ -187,7 +169,7 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
         resp = pilot.complete(prompt, system=CLASSIFY_SYSTEM)
     text = getattr(resp, "text", "") or ""
     
-    parsed = _parse_classify_response(text)
+    parsed = _first_object(text)
     if not parsed:
         return {"verdict": "new", "slug": ""}
         
@@ -203,45 +185,23 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
     return parsed
 
 
-def _escape_ctrl_in_strings(s: str) -> str:
-    """Escape raw newlines/tabs that appear inside JSON string literals so a
-    lenient model envelope still parses."""
-    out = []
-    in_str = False
-    esc = False
-    for ch in s:
-        if esc:
-            out.append(ch); esc = False; continue
-        if ch == "\\":
-            out.append(ch); esc = True; continue
-        if ch == '"':
-            in_str = not in_str; out.append(ch); continue
-        if in_str and ch == "\n":
-            out.append("\\n"); continue
-        if in_str and ch == "\t":
-            out.append("\\t"); continue
-        if in_str and ch == "\r":
-            out.append("\\r"); continue
-        out.append(ch)
-    return "".join(out)
+def _first_object(text: str) -> Optional[dict]:
+    """The first JSON object with content in the reply of a model. Raw line breaks in a string are allowed."""
+    decoder = json.JSONDecoder(strict=False)
+    start = text.find("{")
+    while start != -1:
+        try:
+            found, end = decoder.raw_decode(text, start)
+            if found:
+                return found
+        except (ValueError, RecursionError):
+            end = start + 1
+        start = text.find("{", end)
+    return None
 
 
 def _parse_envelope(text: str) -> Optional[Candidate]:
-    # find the first {...} JSON object
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    raw = text[start:end + 1]
-    try:
-        obj = json.loads(raw)
-    except json.JSONDecodeError:
-        # models often emit literal newlines/tabs inside JSON string values,
-        # which strict JSON rejects. Escape control chars inside strings and retry.
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(raw))
-        except json.JSONDecodeError:
-            return None
+    obj = _first_object(text) or {}
     name = str(obj.get("name") or "").strip()
     if not name:
         return None
@@ -318,7 +278,7 @@ def distill_session(pilot, objective: str, findings: List[dict],
                 return {"status": "duplicate", "slug": same_name.slug}
             patch = store.propose_update(slug=same_name.slug, new_body=cand.body, new_name=cand.name,
                                          new_description=cand.description, source=source, cue=cand.cue,
-                                         evidence=list(cand.evidence))
+                                         evidence=list(cand.evidence), **_provenance_fields())
             return {"status": "proposed", "slug": patch.slug, "name": patch.name}
         if same_name is not None and same_name.state == "archived":
             # The user put it away, and a save under its name would delete it.
@@ -376,6 +336,7 @@ def distill_session(pilot, objective: str, findings: List[dict],
                     source=source,
                     cue=cand.cue,
                     evidence=cand.evidence,
+                    **_provenance_fields(),
                 )
                 return {
                     "status": "patch_proposed",
@@ -437,25 +398,19 @@ def distill_rules(pilot, objective: str, findings: List[dict],
     with attribution(purpose="skill_distill"):
         resp = pilot.complete(prompt, system=RULES_SYSTEM)
     text = getattr(resp, "text", "") or ""
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        return {"status": "skipped", "reason": "no envelope"}
-    try:
-        obj = json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(text[start:end + 1]))
-        except json.JSONDecodeError:
-            return {"status": "skipped", "reason": "parse failed"}
+    obj = _first_object(text)
+    if obj is None:
+        return {"status": "skipped", "reason": "parse failed" if "{" in text else "no envelope"}
     proposed, dups = [], []
-    for r in (obj.get("rules") or [])[:3]:
-        rtext = (r.get("text") or "").strip()
+    rules = obj.get("rules")
+    for r in [r for r in (rules if isinstance(rules, list) else []) if isinstance(r, dict)][:3]:
+        rtext = str(r.get("text") or "").strip()
         if not rtext:
             continue
         dup = store.exists_similar(rtext)
         if dup:
             dups.append(dup); continue
-        rule = Rule(text=rtext, scope=(r.get("scope") or "global").strip(),
+        rule = Rule(text=rtext, scope=str(r.get("scope") or "global").strip(),
                     state="pending", source=source)
         store.add(rule)
         proposed.append(rule.slug)

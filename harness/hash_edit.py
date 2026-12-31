@@ -352,8 +352,10 @@ def apply_hash_edits(
     if physical:
         # Insertions after an unterminated line need a separator. Preserve the
         # original final terminator (or its absence), including mixed EOL files.
-        final_eol = re.search(r"(\r\n|\r|\n)\Z", original_text)
-        physical[-1] = (physical[-1][0], final_eol.group() if final_eol else "")
+        # An empty file has no ending to keep, so the one inserted text gives it.
+        final_eol = re.search(r"(\r\n|\r|\n)\Z", body or ops[0].text)
+        ending = final_eol.group() if final_eol else ""
+        physical[-1] = (physical[-1][0], ending if body or not ending else eol)
     new_text = bom + "".join(
         line + ((ending or eol) if i < len(physical) - 1 else ending)
         for i, (line, ending) in enumerate(physical)

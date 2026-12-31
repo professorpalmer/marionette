@@ -3040,7 +3040,7 @@ def strip_inline_tool_calls(content: str) -> str:
 def _argument_names_of(name: str) -> str:
     """The arguments of a built-in tool, for the message about a wrong call."""
     name = repair_tool_name(name, None) or name
-    for tool in build_tools_schema():
+    for tool in build_tools_schema(include_search_tools=True):
         function = tool.get("function") or {}
         if function.get("name") == name:
             parameters = function.get("parameters") or {}
@@ -3079,13 +3079,23 @@ def parse_tool_calls(
             except Exception:
                 args = {}
                 args_failed = True
-        elif isinstance(raw_args, dict):
-            args = raw_args
         else:
-            args = {}
-            args_failed = True
+            args = raw_args
 
-        broken = args.get(BROKEN_ARGUMENTS_KEY) if isinstance(args, dict) else None
+        if not isinstance(args, dict):
+            actions.append(InvalidAction(
+                kind=INVALID_ACTION_KIND,
+                tool=name,
+                arguments={},
+                tool_call_id=tc_id,
+                content=(
+                    f"INVALID TOOL CALL '{name}': the arguments must be one JSON object, and this is a "
+                    f"{type(args).__name__}. The tool did not run{_argument_names_of(name)}"
+                ),
+            ).validate())
+            continue
+
+        broken = args.get(BROKEN_ARGUMENTS_KEY)
         if isinstance(broken, dict):
             actions.append(InvalidAction(
                 kind=INVALID_ACTION_KIND,
