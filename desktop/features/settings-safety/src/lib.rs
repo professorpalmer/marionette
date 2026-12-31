@@ -533,6 +533,8 @@ fn effort_select<S: ShellHost>(s: &S, value: &str, saving: bool) -> El {
 
 /// The state of a new mount (React `useState`): no save result, no edit, and new groups.
 fn mount<S: ShellHost>(s: &mut S) {
+    // A new mount reads again: the last save reply does not hold over.
+    s.act(Action::ForgetPost(SETTINGS.into()));
     s.act(Action::Local(RESULT.into(), Value::Null));
     s.act(Action::Local(EDITING.into(), Value::Null));
     commands::mount(s);

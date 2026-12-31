@@ -631,6 +631,17 @@ def text_of(raw: dict, *names: str) -> str:
     return next((str(raw[name]) for name in names if raw.get(name) not in (None, "")), "")
 
 
+def _first_value(raw: dict, *names: str) -> Any:
+    """The first of *names* that is not empty. A number or a boolean becomes its text: 0 is a value."""
+    for name in names:
+        value = raw.get(name)
+        if isinstance(value, (bool, int, float)):
+            return json.dumps(value)
+        if value:
+            return value
+    return ""
+
+
 _CONTENT_NAMES = ("content", "text", "code", "file_contents", "contents")
 _NEW_TEXT_NAMES = ("new_str", "new_string", "new", "replace", "content", "text")
 
@@ -720,14 +731,7 @@ def from_wire(
     if kind == "read_archived_chat" and not str(path).strip():
         path = raw.get("chat_id") or arguments.get("chat_id") or ""
 
-    content = (
-        raw.get("content")
-        or raw.get("text")
-        or raw.get("code")
-        or raw.get("file_contents")
-        or raw.get("contents")
-        or ""
-    )
+    content = _first_value(raw, *_CONTENT_NAMES)
     if kind == "run_ipython" and not str(content).strip():
         content = (
             arguments.get("code")
@@ -737,24 +741,12 @@ def from_wire(
         )
     if kind == "store_scratch" and not str(content).strip():
         content = raw.get("value") or arguments.get("value") or ""
-    old_str = (
-        raw.get("old_str")
-        or raw.get("old_string")
-        or raw.get("old")
-        or raw.get("search")
-        or ""
-    )
-    new_str = (
-        raw.get("new_str")
-        or raw.get("new_string")
-        or raw.get("new")
-        or raw.get("replace")
-        or ""
-    )
+    old_str = _first_value(raw, "old_str", "old_string", "old", "search")
+    new_str = _first_value(raw, "new_str", "new_string", "new", "replace")
     # Native edit_file historically fell back to content/text for new_str when
     # the model used those aliases; keep that tolerance only when new_str is empty.
     if not new_str and kind == "edit_file":
-        new_str = raw.get("content") or raw.get("text") or ""
+        new_str = _first_value(raw, "content", "text")
         # An empty text deletes on purpose. A call with no text at all is a
         # forgotten argument, and it must not delete anything.
         if path and old_str and not _has_any(raw, _NEW_TEXT_NAMES):
@@ -3076,7 +3068,9 @@ def parse_tool_calls(
         name = raw_name if isinstance(raw_name, str) else ("" if raw_name is None else str(raw_name))
         tc_id = tc.get("id") or ""
         raw_args = func.get("arguments") or {}
-        
+        if isinstance(raw_args, str) and not raw_args.strip():
+            raw_args = {}  # A tool with no arguments.
+
         args_failed = False
         if isinstance(raw_args, str):
             try:
@@ -3139,7 +3133,7 @@ def parse_tool_calls(
             if "is not a visible tool" not in err_text and "tool name is missing" not in err_text:
                 err_text = (
                     f"{err_text.rstrip('.')}. Re-issue the tool call with ALL required "
-                    f"arguments{_argument_names_of(name)}."
+                    f"arguments{_argument_names_of(repair_tool_name(name, allowed_names) or name)}."
                 )
             prefix = "" if err_text.startswith("INVALID TOOL CALL") else f"INVALID TOOL CALL '{name}': "
             actions.append(InvalidAction(

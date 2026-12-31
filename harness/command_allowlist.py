@@ -31,7 +31,11 @@ _LOCK = threading.Lock()
 
 def _state_dir(explicit: str | None = None) -> str:
     if explicit and str(explicit).strip():
-        return os.path.abspath(str(explicit).strip())
+        path = os.path.abspath(str(explicit).strip())
+        # A forked session has a state folder of its own. The list is one for all
+        # sessions, because Settings shows one list.
+        parent = os.path.dirname(path)
+        return os.path.dirname(parent) if os.path.basename(parent) == "fork_runtimes" else path
     env = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
     if env:
         return os.path.abspath(env)

@@ -36,6 +36,8 @@ _NODE_CLIENTS = frozenset({"npm", "npx", "pnpm", "yarn"})
 _NODE_DIR_FLAGS = frozenset({"--prefix", "--cwd", "--dir", "-C"})
 _SHELL_CONTROL = frozenset({"&&", "||", "|", ";", "&", ">", ">>", "<", "$(", "`"})
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# The assignments before the program: ``A=1 B="x y" python ...``.
+_ENV_PREFIX_RE = re.compile(r"""\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+)*""", re.DOTALL)
 _WIN_SUFFIXES = (".exe", ".cmd", ".bat")
 
 # Output shapes that mean "wrong interpreter / wrong cwd", not a product bug.
@@ -200,7 +202,13 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
     ):
         if not _same_interpreter(program_token, venv_python, workspace):
             rewritten_tokens = _rewrite_interpreter(tokens, prog_idx, venv_python)
-            rewritten_command = _join_shell(rewritten_tokens)
+            # Only the program changes. The rest stays as written, because the shell
+            # still has to read its globs, variables and line ends.
+            before = _ENV_PREFIX_RE.match(text).end()
+            if not re.match(re.escape(program_token) + r"(?!\S)", text[before:]):
+                return _identity(text, workspace, tokens)
+            swap = rewritten_tokens[prog_idx : len(rewritten_tokens) - len(tokens) + prog_idx + 1]
+            rewritten_command = text[:before] + _join_shell(swap) + text[before + len(program_token) :]
             return {
                 "command": rewritten_command,
                 "cwd": workspace,
@@ -214,7 +222,8 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
         return _identity(text, workspace, tokens)
 
     if _is_bare(program_token, _NODE_CLIENTS):
-        if any(token in _NODE_DIR_FLAGS for token in tokens[prog_idx + 1 :]):
+        # Also "--prefix=frontend" and "-Cfrontend".
+        if any(token.split("=", 1)[0] in _NODE_DIR_FLAGS or token.startswith("-C") for token in tokens[prog_idx + 1 :]):
             return _identity(text, workspace, tokens)
         root_pkg = os.path.join(workspace, "package.json") if workspace else ""
         webapp_pkg = (

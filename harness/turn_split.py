@@ -56,9 +56,11 @@ def over_trigger(session) -> bool:
                 session._turn_compaction_tried_at = 0
             return False
         tried_at = getattr(session, "_turn_compaction_tried_at", 0)
-        if tried_at and tokens < tried_at * _RETRY_GROWTH and tokens >= tried_at:
+        # A model with another window has another limit, so the last try says nothing there.
+        same_limit = getattr(session, "_turn_compaction_limit", limit) == limit
+        if tried_at and same_limit and tokens < tried_at * _RETRY_GROWTH:
             return False
-        session._turn_compaction_tried_at = tokens
+        session._turn_compaction_tried_at, session._turn_compaction_limit = tokens, limit
         return True
     except Exception:
         return False

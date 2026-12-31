@@ -318,6 +318,9 @@ def distill_session(pilot, objective: str, findings: List[dict],
                                          new_description=cand.description, source=source, cue=cand.cue,
                                          evidence=list(cand.evidence))
             return {"status": "proposed", "slug": patch.slug, "name": patch.name}
+        if same_name is not None and same_name.state == "archived":
+            # The user put it away, and a save under its name would delete it.
+            return {"status": "skipped", "reason": "a skill with this name is archived", "slug": same_name.slug}
         skill = Skill(name=cand.name, description=cand.description, body=cand.body,
                       state="pending", source=source, cue=cand.cue,
                       evidence=list(cand.evidence), **_provenance_fields())

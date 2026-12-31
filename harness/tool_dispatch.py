@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -66,6 +67,10 @@ _READ_PDF_FAILURES = (
     "Error: pypdf library is not installed.", "Error: File not found: ",
     "Error: Path is a directory: ", "Error extracting PDF: ",
 )
+# A web page can be a PDF too.
+_WEB_FETCH_FAILURES = (
+    "Refused to fetch web page: ", "Error fetching web page: ") + _READ_PDF_FAILURES
+_WEB_SEARCH_FAILURES = ("Refused to search the web: ", "Error searching the web: ")
 
 
 def _strip_ansi(text: str) -> str:
@@ -1223,6 +1228,8 @@ class ToolDispatchMixin:
         from .web_tools import web_search
         try:
             result_text = web_search(act.query)
+            if result_text.startswith(_WEB_SEARCH_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
@@ -1232,14 +1239,17 @@ class ToolDispatchMixin:
         from .command_jobs import save_result_text
         from .web_tools import web_fetch
 
-        def save(text: str) -> str:
+        def save(text: str) -> tuple:
             # The same call can give another page later, so the name has both.
             name = hashlib.sha256(f"{act.tool_call_id}\n{act.url}".encode("utf-8", "replace")).hexdigest()[:16]
-            uri, path = save_result_text(self, f"page-{name}", redact_secret_text(text), len(text))
-            return uri or path
+            text = redact_secret_text(text)
+            uri, path = save_result_text(self, f"page-{name}", text, len(text))
+            return uri or path, text
 
         try:
             result_text = web_fetch(act.url, save=save)
+            if result_text.startswith(_WEB_FETCH_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
@@ -2681,7 +2691,7 @@ class ToolDispatchMixin:
 
         try:
             ops = [HashEditOp.from_dict(o) for o in raw_ops]
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             return False, "invalid_arguments", f"hash_edit: invalid op: {e}"
 
         try:
@@ -3058,6 +3068,7 @@ class ToolDispatchMixin:
 
         cmd_timeout = foreground_command_timeout(act.timeout_s)
         from .command_jobs import reap_tmp_marionette_worktrees
+        started = time.time()
         if job_id and not in_task_container:
             from .command_jobs import backgrounded_receipt, run_live_foreground
 
@@ -3082,7 +3093,7 @@ class ToolDispatchMixin:
             output, exit_code, run_status = result
             for cmd in reap:
                 try:
-                    reap_tmp_marionette_worktrees(cmd)
+                    reap_tmp_marionette_worktrees(cmd, started)
                 except Exception:
                     pass
         else:
@@ -3101,10 +3112,10 @@ class ToolDispatchMixin:
                     )
             finally:
                 try:
-                    reap_tmp_marionette_worktrees(effective_command)
+                    reap_tmp_marionette_worktrees(effective_command, started)
                     original = act.command or ""
                     if original and original != effective_command:
-                        reap_tmp_marionette_worktrees(original)
+                        reap_tmp_marionette_worktrees(original, started)
                 except Exception:
                     pass
         # Normalize legacy aliases used by older mocks / callers.

@@ -31,7 +31,10 @@ JsonPayload = Union[dict, list]
 
 def post_skills_distill(svc: SkillsServices) -> tuple[int, JsonPayload]:
     """POST /api/skills/distill."""
-    return 200, ready_pilot(svc.get_pilot()).distill()
+    pilot = ready_pilot(svc.get_pilot())
+    if not pilot:
+        return 404, {"ok": False, "error": "no active session"}
+    return 200, pilot.distill()
 
 
 def post_skills_approve(body: dict, svc: SkillsServices) -> tuple[int, JsonPayload]:
@@ -235,7 +238,10 @@ def post_memory_propose_accept(body: dict, svc: SkillsServices) -> tuple[int, Js
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    result = ready_pilot(svc.get_pilot()).accept_memory_proposal(proposal_id)
+    pilot = ready_pilot(svc.get_pilot())
+    if not pilot:
+        return 404, {"ok": False, "error": "no active session"}
+    result = pilot.accept_memory_proposal(proposal_id)
     code = 200 if result.get("ok") else 404
     return code, result
 
@@ -245,7 +251,10 @@ def post_memory_propose_dismiss(body: dict, svc: SkillsServices) -> tuple[int, J
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    result = ready_pilot(svc.get_pilot()).dismiss_memory_proposal(proposal_id)
+    pilot = ready_pilot(svc.get_pilot())
+    if not pilot:
+        return 404, {"ok": False, "error": "no active session"}
+    result = pilot.dismiss_memory_proposal(proposal_id)
     code = 200 if result.get("ok") else 404
     return code, result
 

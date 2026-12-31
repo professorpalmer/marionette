@@ -520,6 +520,14 @@ _GIT_COMMAND = (
     + r"))*"
 )
 
+# The way from a download to the program that reads it, also through other programs
+# (``| gunzip | sh``) and words before it (``| sudo -E bash``, ``| /usr/bin/env sh``).
+_PIPE_INTO = (
+    r"[^;\n]*(?<!\|)\|(?!\|)&?\s*(?:(?:\S*/)?(?:sudo|env|exec|command|nohup)\s+(?:(?:-|\w+=)\S*\s+)*)*(?:\S*/)?"
+)
+# Short flags of ``git push`` that can stand before another one: ``-uf`` is ``-u -f``.
+_PUSH_FLAGS = r"[unvqdf46]*"
+
 # Each rule: (category, human reason, compiled regex). Ordered most-severe first.
 # Patterns are matched case-insensitively against the raw command string.
 _RULES = [
@@ -562,11 +570,11 @@ _RULES = [
      r"\bssh\s+[^\s]|\bscp\s+|\brsync\s+[^\n]*@[^\s]*:|\brsync\s+[^\n]*::|\bsftp\s+"),
     ("pipe-to-shell",
      "download piped directly into a shell",
-     r"(curl|wget|fetch)\b[^|]*\|\s*(sudo\s+)?(ba|z|k|c|fi|da)?sh\b"),
+     r"(?:curl|wget|fetch)\b" + _PIPE_INTO + r"(?:ba|z|k|c|fi|da)?sh\b"),
     ("pipe-to-shell",
      "download piped directly into an interpreter",
      # With a script or a module as its argument, the program reads the download as data.
-     r"\b(?:curl|wget|fetch)\b[^|\n]*\|\s*(?:sudo\s+)?(?:\S*/)?(?:python|perl|ruby|node|php)[\d.]*"
+     r"\b(?:curl|wget|fetch)\b" + _PIPE_INTO + r"(?:python|perl|ruby|node|php)[\d.]*"
      r"\s*(?:-\s*)?(?=[;&|\n)]|$)"),
     ("dynamic-code-exec",
      "execution of base64-decoded or dynamically evaluated content",
@@ -576,10 +584,11 @@ _RULES = [
      r"\b(ba|z|k|c|fi|da)?sh\s+-c\s+.*(curl|wget|fetch)\b"),
     ("force-push",
      "history-rewriting git push",
-     _GIT_COMMAND + r"\s+push\b[^\n]*(--force(?!-with-lease)|\s-f\b)"),
+     _GIT_COMMAND + r"\s+push\b[^\n]*(?:--force(?![-\w])|\s-" + _PUSH_FLAGS + r"f" + _PUSH_FLAGS + r"(?![-\w]))"),
     ("force-push",
      "git push that overwrites or deletes remote branches",
-     _GIT_COMMAND + r"\s+push\b[^\n;|&]*\s(?:--mirror\b|--prune\b|--delete\b|-d\b|\+[\w./]|:[\w./])"),
+     _GIT_COMMAND + r"\s+push\b[^\n;|&]*\s(?:--mirror\b|--prune\b|--delete\b|-" + _PUSH_FLAGS + r"d" + _PUSH_FLAGS
+     + r"(?![-\w])|\+[\w./]|:[\w./])"),
     ("privilege-escalation",
      "privilege escalation",
      r"\bsudo\b|\bsu\s+-|\bdoas\b"),
@@ -659,9 +668,18 @@ def guard_destructive_command(command: str) -> CommandVerdict:
 
 # Known rewrites only — not a general sanitizer. First rewrite: bare force-push
 # (`--force` / `-f`, but not `--force-with-lease`) → `--force-with-lease`.
-_FORCE_PUSH_LONG = re.compile(r"--force(?!-with-lease)\b", re.IGNORECASE)
-_FORCE_PUSH_SHORT = re.compile(r"(?<![\w-])-f(?![\w-])")
-_GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b", re.IGNORECASE)
+_FORCE_PUSH_LONG = re.compile(r"--force(?![-\w])", re.IGNORECASE)
+_FORCE_PUSH_SHORT = re.compile(r"(?<![\w-])-([unvqd46]*)f([unvqdf46]*)(?![\w-])")
+# One push up to the end of its command, so the flags of the next command stay.
+_GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b[^\n;|&]*", re.IGNORECASE)
+
+
+def _with_lease(push: "re.Match[str]") -> str:
+    def short(m: "re.Match[str]") -> str:
+        others = m.group(1) + m.group(2).replace("f", "")
+        return f"-{others} --force-with-lease" if others else "--force-with-lease"
+
+    return _FORCE_PUSH_SHORT.sub(short, _FORCE_PUSH_LONG.sub("--force-with-lease", push.group(0)))
 
 
 def suggested_amendment(command: str) -> str | None:
@@ -671,13 +689,7 @@ def suggested_amendment(command: str) -> str | None:
     Does not invent a general command sanitizer.
     """
     cmd = command or ""
-    if not _GIT_PUSH.search(cmd):
-        return None
-    # Already the safe variant — never rewrite --force-with-lease.
-    if _FORCE_PUSH_LONG.search(cmd) is None and _FORCE_PUSH_SHORT.search(cmd) is None:
-        return None
-    amended = _FORCE_PUSH_LONG.sub("--force-with-lease", cmd)
-    amended = _FORCE_PUSH_SHORT.sub("--force-with-lease", amended)
+    amended = _GIT_PUSH.sub(_with_lease, cmd)
     if amended == cmd:
         return None
     return amended

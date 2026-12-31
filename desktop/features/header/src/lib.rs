@@ -179,7 +179,9 @@ fn heading(row: Option<&Value>, ws: Option<&Value>) -> Heading {
         }
         _ => "",
     };
-    Heading { title, project: folder_name(root).to_owned(), branch: branch.to_owned() }
+    // The root of a disk has no name, so it gets no chip.
+    let project = if root.trim_end_matches(['/', '\\']).is_empty() { "" } else { folder_name(root) };
+    Heading { title, project: project.to_owned(), branch: branch.to_owned() }
 }
 
 /// `projectRepeatsTitle`: the title is the project name (case and outer spaces aside).
@@ -735,6 +737,7 @@ mod tests {
         assert_eq!(heading(Some(&row), Some(&ws)), Heading { title: "Fix login".into(), project: "work".into(), branch: "main".into() });
         // No row: no title (the view shows "Marionette"), the project and branch of the workspace.
         assert_eq!(heading(None, Some(&ws)), Heading { title: "".into(), project: "work".into(), branch: "main".into() });
+        assert_eq!(heading(None, Some(&json!({"repo": "/"}))).project, "", "the root of a disk has no name");
         // An activity headline is "Untitled".
         assert_eq!(heading(Some(&json!({"title": "Thinking", "repo": "/Users/dev/work"})), Some(&ws)).title, "Untitled");
         // Not a git folder: no branch.

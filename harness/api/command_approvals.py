@@ -90,11 +90,13 @@ def _decide(
             )
     except StaleApprovalError as exc:
         return 409, {"error": str(exc)}
-    except PermissionError as exc:
-        return 403, {"error": str(exc)}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    except OSError:
+    except OSError as exc:
+        # A wrong session or folder is a PermissionError with no errno. One with
+        # an errno comes from the file system.
+        if isinstance(exc, PermissionError) and exc.errno is None:
+            return 403, {"error": str(exc)}
         return 500, {"error": "The list of allowed commands did not save. The command is still blocked."}
     if pending is None:
         return 404, {"error": "pending command approval not found"}

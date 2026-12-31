@@ -80,6 +80,7 @@ impl Room {
 
     pub fn close(&mut self, id: &str) {
         self.panels.retain(|p| p.id != id);
+        self.held.take_if(|held| held == id);
         self.again();
     }
 
@@ -88,7 +89,7 @@ impl Room {
         let before = self.clone();
         let want = if talks { TALK } else { BOX };
         if (size, want) != (self.size, self.input.want) {
-            (self.size, self.input.want, self.input.h) = (size, want, want.1);
+            (self.size, self.input.want) = (size, want);
             self.again();
         }
         for id in self.panels.iter().map(|p| p.id.clone()).filter(|id| !open.iter().any(|(o, _)| o == id)).collect::<Vec<_>>() {
@@ -102,15 +103,18 @@ impl Room {
         *self != before
     }
 
-    /// The hand moves or stretches a thing to this place.
+    /// The hand moves or stretches a thing to this place. A move keeps the size, also a small one.
     pub fn drag(&mut self, id: &str, (x, y, w, h): (f32, f32, f32, f32)) {
         let z = self.top();
         self.held = Some(id.to_owned());
         if id == "input" {
             (self.input.x, self.input.y, self.input.placed) = (x, y, true);
         } else if let Some(p) = self.panels.iter_mut().find(|p| p.id == id) {
-            let (w, h) = (w.max(LEAST.0), h.max(LEAST.1));
-            *p = Thing { id: p.id.clone(), x, y, w, h, want: (w, h), z, placed: true };
+            if (w, h) != (p.w, p.h) {
+                (p.w, p.h) = (w.max(LEAST.0), h.max(LEAST.1));
+                p.want = (p.w, p.h);
+            }
+            (p.x, p.y, p.z, p.placed) = (x, y, z, true);
         }
         self.settle(Some(id));
     }
@@ -213,6 +217,25 @@ fn free_place(t: &Thing, done: &[Thing], screen: (f32, f32)) -> Option<Thing> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placed_box_keeps_its_lower_edge_and_a_move_keeps_the_size() {
+        let size = (1440.0, 900.0);
+        let mut r = Room::new(size);
+        r.drag("input", (300.0, 500.0, 0.0, 0.0));
+        for talks in [true, false] {
+            r.follow(size, talks, &[]);
+            assert_eq!(r.input.y + r.input.h, 630.0, "talks: {talks}");
+        }
+        r.open("loop", (560.0, 380.0));
+        let p = &mut r.panels[0];
+        (p.w, p.h) = (168.0, 114.0);
+        r.drag("loop", (20.0, 20.0, 168.0, 114.0));
+        let p = &r.panels[0];
+        assert_eq!((p.w, p.h, p.want), (168.0, 114.0, (560.0, 380.0)));
+        r.close("loop");
+        assert_eq!(r.held, None);
+    }
 
     /// Pairs that cover each other, and things that leave the screen.
     fn bad(r: &Room) -> usize {

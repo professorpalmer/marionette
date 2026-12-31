@@ -194,17 +194,9 @@ class HarnessRefineController:
                 "usage": "/refine [kind] [scope] <text>",
             }
         parts = text.split()
-        kind = "memory"
-        scope = "global"
-        rest = text
-        if parts and parts[0].lower() in REFINE_KINDS:
-            kind = parts[0].lower()
-            rest = " ".join(parts[1:])
-            more = rest.split()
-            if more and more[0].lower() in REFINE_SCOPES:
-                scope = more[0].lower()
-                rest = " ".join(more[1:])
-        prop = self.propose(kind=kind, text=rest, scope=scope)
+        kind = parts.pop(0).lower() if parts[0].lower() in REFINE_KINDS else "memory"
+        scope = parts.pop(0).lower() if parts and parts[0].lower() in REFINE_SCOPES else "global"
+        prop = self.propose(kind=kind, text=" ".join(parts), scope=scope)
         if prop is None:
             return {"ok": False, "error": "could not propose refine"}
         return {"ok": True, "proposed": prop.to_dict()}

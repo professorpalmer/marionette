@@ -463,6 +463,8 @@ def append_failed_declarative_checks_summary(summary: str, declarative_checks) -
 
 
 _TURN_CONTEXT_MARKER = "[context for this turn]"
+# The marker is a paragraph start and a line of its own. In a sentence it is text of the user.
+_TURN_CONTEXT_START = re.compile(r"(?:\A|\n\n)" + re.escape(_TURN_CONTEXT_MARKER) + r"(?:\n|\Z)")
 
 # Separates the static system base from session context composed onto it
 # (pilot identity, MCP catalog). Recompose always cuts here first, so a
@@ -492,19 +494,9 @@ def strip_turn_context_trailer(text: str) -> str:
     """
     if not text:
         return text
-    markers = (
-        f"\n\n{_TURN_CONTEXT_MARKER}\n",
-        f"\n\n{_TURN_CONTEXT_MARKER}",
-        f"{_TURN_CONTEXT_MARKER}\n",
-        _TURN_CONTEXT_MARKER,
-    )
-    cut: int | None = None
-    for marker in markers:
-        idx = text.find(marker)
-        if idx != -1 and (cut is None or idx < cut):
-            cut = idx
-    if cut is not None:
-        text = text[:cut].rstrip()
+    trailer = _TURN_CONTEXT_START.search(text)
+    if trailer is not None:
+        text = text[:trailer.start()].rstrip()
     stripped = text.lstrip()
     if stripped.startswith(_CODEGRAPH_INJECTION_PREFIX):
         return ""
@@ -1571,10 +1563,14 @@ class ConversationalSession(
         if not isinstance(command, str) or not command.strip():
             return None
         # Cryptographic bind: refuse benign-card / evil-hash escalation.
-        # Mismatched rows stay display-only and can never authorize.
-        expected_hash = hashlib.sha256(command.encode("utf-8")).hexdigest()
-        if command_hash != expected_hash:
-            return None
+        # Mismatched rows stay display-only and can never authorize. The guard
+        # can also ask about the command with the interpreter of the workspace.
+        if command_hash != hashlib.sha256(command.encode("utf-8")).hexdigest():
+            from .command_preflight import resolve_command_preflight
+
+            rewritten = resolve_command_preflight(command, self.config.repo or "")["command"]
+            if command_hash != hashlib.sha256(rewritten.encode("utf-8")).hexdigest():
+                return None
         session_id = str(row.get("session_id") or "").strip()
         if not session_id:
             return None
@@ -1664,8 +1660,10 @@ class ConversationalSession(
                 isinstance(existing, dict)
                 and existing.get("type") == "command_approval"
                 and existing.get("command_hash") == command_hash
-                # A decided card stays. The same command later is a new question.
-                and (existing.get("status") == "pending" or existing.get("approval_id") == row["approval_id"])
+                # A decided card stays: the same command later is a new question. Only a new
+                # question takes the place of an open one.
+                and (existing.get("approval_id") == row["approval_id"]
+                     or existing.get("status") == status == "pending")
             ):
                 display[i] = row
                 return

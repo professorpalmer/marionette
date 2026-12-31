@@ -37,7 +37,8 @@ def settle_tool_arguments(raw: object) -> Optional[str]:
         return json.dumps(json.loads(text, strict=False), ensure_ascii=False)
     except json.JSONDecodeError as error:
         at = error.pos
-        whole = text.rstrip().endswith("}") and at < len(text.rstrip())
+        # "Extra data" is text after a complete object, so nothing is cut there.
+        whole = at < len(text.rstrip()) and (text.rstrip().endswith("}") or error.msg == "Extra data")
         if not whole or error.msg.startswith("Unterminated string"):
             return None
         near = text[max(0, at - _NEAR_CHARS):at + _NEAR_CHARS]

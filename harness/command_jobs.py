@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 import threading
 from typing import Any, Callable, Dict, Optional
 
@@ -43,11 +44,12 @@ _ACTIVE_COMMAND_LAUNCHES: set[str] = set()
 _TMP_MARIONETTE_RE = re.compile(r"/tmp/marionette[-_./A-Za-z0-9]+")
 
 
-def reap_tmp_marionette_worktrees(command: str) -> list[str]:
-    """Remove /tmp/marionette-* git worktrees named in a backgrounded command.
+def reap_tmp_marionette_worktrees(command: str, started: float) -> list[str]:
+    """Remove the /tmp/marionette-* git worktrees that a command made and left.
 
     A script trap never runs when the job is backgrounded or killed, so
-    detached worktrees leak. Only paths under /tmp/marionette are touched.
+    detached worktrees leak. Only paths under /tmp/marionette are touched, and
+    only worktrees that are newer than *started*, the start of the command.
     """
     removed: list[str] = []
     candidates: set[str] = set()
@@ -57,21 +59,19 @@ def reap_tmp_marionette_worktrees(command: str) -> list[str]:
             prefix = raw.split("XXXX")[0]
             candidates.update(glob.glob(prefix + "*"))
         else:
-            if os.path.isdir(raw):
-                candidates.add(raw)
-            parent = os.path.dirname(raw)
-            base = os.path.basename(raw)
-            if parent == "/tmp" and base:
-                candidates.update(glob.glob(os.path.join("/tmp", base + ".*")))
-                candidates.update(glob.glob(os.path.join("/tmp", base + "*")))
+            candidates.add(raw)
     for path in sorted(candidates):
         real = os.path.realpath(path)
         if not real.startswith("/tmp/marionette"):
             continue
         if not os.path.isdir(real):
             continue
-        gitdir = os.path.join(real, ".git")
-        if not os.path.exists(gitdir):
+        # Git writes the .git file of a worktree one time, when it makes the worktree.
+        marker = os.path.join(real, ".git")
+        try:
+            if not os.path.isfile(marker) or os.path.getmtime(marker) < started - 1:
+                continue
+        except OSError:
             continue
         try:
             subprocess.run(
@@ -589,6 +589,7 @@ def _run_registered_command_job(
     cwd: str,
 ) -> None:
     """Thread body: mark running, execute, persist terminal receipt."""
+    started = time.time()
     # Late/duplicate workers must not reopen a child that already settled.
     existing = lookup_command_job(session, job_id)
     if existing is not None and command_job_recovery_state(existing) == "terminal":
@@ -700,7 +701,7 @@ def _run_registered_command_job(
         _settle_background_run(session, job_id, output, exit_code, run_status)
     finally:
         try:
-            reap_tmp_marionette_worktrees(command)
+            reap_tmp_marionette_worktrees(command, started)
         except Exception:
             pass
 
@@ -831,7 +832,7 @@ def run_live_foreground(
             release_command_job_launch(session, job_id)
             for cmd in reap_commands:
                 try:
-                    reap_tmp_marionette_worktrees(cmd)
+                    reap_tmp_marionette_worktrees(cmd, live.started_at)
                 except Exception:
                     pass
 
@@ -946,15 +947,16 @@ def save_result_text(session: Any, result_id: str, persisted: str, chars: int) -
 
         path = spill_to_disk(persisted, result_id, state_dir, dedupe=False, session_id=session_id)
         uri = spill_uri(session_id, result_id) if session_id else None
-        if uri and path:
-            register_spill(
+        # An address that is not in the index does not open. The path still does.
+        if uri and path and not register_spill(
                 state_dir=state_dir,
                 session_id=session_id,
                 tool_call_id=result_id,
                 path=path,
                 chars=chars,
                 content_hash=_index_hash(hashlib.sha256(persisted.encode("utf-8")).hexdigest(), session_id),
-            )
+        ):
+            uri = ""
         return uri or "", path or ""
     except Exception:
         return "", ""

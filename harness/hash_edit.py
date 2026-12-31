@@ -171,10 +171,12 @@ class HashEditOp:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "HashEditOp":
-        op = (raw.get("op") or raw.get("kind") or "").strip().lower()
+        if not isinstance(raw, dict):
+            raise ValueError("a hash_edit op must be an object")
+        op = str(raw.get("op") or raw.get("kind") or "").strip().lower()
         if op not in ("replace", "insert", "delete"):
             raise ValueError(f"unknown hash_edit op: {op!r}")
-        anchor = (raw.get("anchor") or raw.get("hash") or "").strip()
+        anchor = str(raw.get("anchor") or raw.get("hash") or "").strip()
         start_line = int(raw.get("start_line") or raw.get("line") or 0)
         end_line = int(raw.get("end_line") or raw.get("start_line") or raw.get("line") or 0)
         after_line = int(raw.get("after_line") if raw.get("after_line") is not None else -1)

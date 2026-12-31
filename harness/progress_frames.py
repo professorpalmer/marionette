@@ -23,6 +23,10 @@ _COUNTER = re.compile(
     r"(?<![\d/.])\d[\d.,]*\s?(?:[kKMGT]?i?B)?\s?/\s?(\d[\d.,]*)(?!\s?/)(?![\d.,])")
 
 
+# The unit of a number changes while a bar runs: "900 kB/s", "1.2 MB/s", "59s", "1m02s".
+_UNIT = re.compile(r"(?<=\d)\s?(?:[kKMGT]?i?[Bb](?:it)?(?:/s)?|[kKMGT]|it/s|s/it|ms|[hms])(?![A-Za-z])")
+
+
 def _shape(state: str):
     """The letters and the total of a state, or None for text that is no progress.
 
@@ -30,9 +34,9 @@ def _shape(state: str):
     """
     plain = _ANSI.sub("", state)
     counter = _COUNTER.search(plain)
-    if counter is None and not _MARK.search(state):
+    if counter is None and not _MARK.search(plain):
         return None
-    return "".join(c for c in plain if c.isalpha()), counter and counter.group(1)
+    return "".join(c for c in _UNIT.sub("", plain) if c.isalpha()), counter and counter.group(1)
 
 
 def collapse_progress(text: str) -> str:

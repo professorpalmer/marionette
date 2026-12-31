@@ -341,7 +341,8 @@ class SkillStore:
                 if s.strip()
             ]
             approver = (approver_session_id or "").strip()
-            if approver and approver not in sessions:
+            # The chat that made the skill is no independent support.
+            if approver and approver not in sessions and approver != sk.provenance_session:
                 sessions.append(approver)
             sk.admit_sessions = ",".join(sessions)
             sk.admit_support = len(sessions)
