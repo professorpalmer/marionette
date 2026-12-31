@@ -1258,9 +1258,9 @@ class ConversationalSession(
         # keep-alive resume for the same originating turn.
         self._turn_guard_state = None
         self._repeat_tool_chain = None
-        self._stagnation_last_prose = None
-        self._stagnation_last_actions = None
-        self._stagnation_streak = 0
+        self._stagnation_key = None
+        self._stagnation_results: list[int] = []
+        self._stagnation_waited = False
         self._failed_objective_resume_counts: dict[str, int] = {}
         # Adaptive task depth for the current originating user turn.
         self._task_profile: str = ""
@@ -3899,6 +3899,9 @@ class ConversationalSession(
             content = mask_secrets_in(content)
         semantics = tool_result_semantics(content, ok=ok)
         tc_id = getattr(act, "tool_call_id", None) or aid
+        from .pilot_guards import note_step_result
+
+        note_step_result(self, getattr(act, "kind", "") or "", content, aid, tc_id)
         if force_inline:
             clamped_content = content
         elif self._is_spill_read(act):

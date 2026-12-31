@@ -8,6 +8,7 @@ on bare run_implement.
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -68,6 +69,56 @@ def test_stagnation_governor_halts_on_repeated_prose_and_actions(monkeypatch):
     # Cap=3 means three identical fingerprints; model asked at most a few times.
     assert call_count["n"] <= 5
 
+
+
+def _steps_until_halt(results, wait=False, steps=30):
+    """Equal steps whose results come from ``results(n)``. Returns the step that
+    ends the turn, or None."""
+    from harness.pilot_guards import note_step_result, stagnation_reached
+
+    session = SimpleNamespace()
+    act = PilotAction(kind="run_command", command="tail -4 build.log")
+    for n in range(1, steps + 1):
+        if stagnation_reached(session, "Still building.", [act]):
+            return n
+        note_step_result(session, "run_command", results(n), f"call-{n}")
+        if wait:
+            note_step_result(session, "wait", "")
+
+
+def test_a_step_with_a_new_result_each_time_is_progress():
+    """A turn that watched a long build ended as "no new progress"."""
+    assert _steps_until_halt(lambda n: f"(run_command call-{n} done)\nline {n}", wait=True) is None
+    assert _steps_until_halt(lambda n: f"(run_command call-{n} done)\nsame") == 3
+    assert _steps_until_halt(lambda n: "new" if n == 1 else f"(SUPPRESSED: loop guard) call {n}") == 3
+    assert _steps_until_halt(lambda n: "same", wait=True) == 10
+    assert _steps_until_halt(lambda n: f"12:00:{n}", steps=300) == 200
+
+
+def test_a_turn_can_watch_a_log_that_grows(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_text("start")
+    session = ConversationalSession(HarnessConfig(
+        driver="stub-oracle-v2", state_dir=str(tmp_path / "state"), repo=str(tmp_path)))
+    calls = {"n": 0}
+
+    def fake_chat(*_a, **_k):
+        calls["n"] += 1
+        log.write_text("x" * calls["n"])
+        actions = [] if calls["n"] > 12 else [
+            {"kind": "wait", "seconds": 1} if calls["n"] % 2 == 0 else
+            {"kind": "run_command", "command": f'{sys.executable} -c "print(len(open(\'build.log\').read()))"'}]
+        resp = MagicMock()
+        resp.text = json.dumps({"say": "Built." if not actions else "", "actions": actions})
+        resp.meta, resp.error = {"finish_reason": "stop"}, None
+        return resp
+
+    session.pilot = MagicMock()
+    session.pilot.chat.side_effect = fake_chat
+    session.pilot.chat_stream = None
+    done = [e for e in session.send("build it") if e.kind == "assistant_done"]
+    assert done[-1].data.get("stop_cause") == "natural"
+    assert calls["n"] == 13
 
 
 def test_identical_wait_still_dispatches_after_success(monkeypatch):

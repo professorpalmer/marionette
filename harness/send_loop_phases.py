@@ -2992,9 +2992,9 @@ def reset_fresh_turn_state(session: Any) -> None:
     reset_repeat_chain(session)
     reset_runaway_state(session)
     reset_terminal_empty_recovery(session)
-    session._stagnation_last_prose = None
-    session._stagnation_last_actions = None
-    session._stagnation_streak = 0
+    session._stagnation_key = None
+    session._stagnation_results = []
+    session._stagnation_waited = False
     session._invalid_only_streak = 0
     session._failed_objective_resume_counts = {}
     session._requirement_checks = 0

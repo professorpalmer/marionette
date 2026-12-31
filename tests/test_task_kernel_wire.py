@@ -93,7 +93,7 @@ def test_queued_prompt_starts_with_fresh_turn_guards():
         _turn_guard_state=object(),
         _turn_budget=object(),
         _turn_output_tokens=9000,
-        _stagnation_streak=2,
+        _stagnation_key=("a", "b"),
         _invalid_only_streak=1,
         _failed_objective_resume_counts={"x": 1},
         config=SimpleNamespace(state_dir="", repo="", driver=""),
@@ -110,7 +110,7 @@ def test_queued_prompt_starts_with_fresh_turn_guards():
     assert session._turn_guard_state is None
     assert session._turn_budget is None
     assert session._turn_output_tokens == 0
-    assert session._stagnation_streak == 0
+    assert session._stagnation_key is None
     assert session._failed_objective_resume_counts == {}
 
 

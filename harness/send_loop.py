@@ -2019,45 +2019,20 @@ class SendLoopMixin:
             )
             if not _is_invalid_only_step(_step_actions) and not _wait_only:
                 try:
-                    from .pilot_guards import (
-                        fingerprint_turn_actions,
-                        normalize_assistant_prose,
-                        stagnation_streak_cap,
-                    )
-                    prose_key = normalize_assistant_prose(_history_text or cleaned_say_text)
-                    action_key = fingerprint_turn_actions(turn.actions)
-                    # Empty turns (no prose, no actions) are handled by the
-                    # consecutive_non_productive break above — skip fingerprinting.
-                    if prose_key or action_key:
-                        prev_prose = getattr(self, "_stagnation_last_prose", None)
-                        prev_actions = getattr(self, "_stagnation_last_actions", None)
-                        if (
-                            prev_prose is not None
-                            and prev_actions is not None
-                            and prose_key == prev_prose
-                            and action_key == prev_actions
-                        ):
-                            self._stagnation_streak = int(
-                                getattr(self, "_stagnation_streak", 0) or 0
-                            ) + 1
-                        else:
-                            # First sighting of this fingerprint starts the streak.
-                            self._stagnation_streak = 1
-                        self._stagnation_last_prose = prose_key
-                        self._stagnation_last_actions = action_key
-                        if self._stagnation_streak >= stagnation_streak_cap(turn.actions):
-                            # Heal any tool_call pairing from this assistant turn
-                            # before exiting so history stays valid for the next send.
-                            self._sanitize_tool_pairs(
-                                reason="turn auto-halted for repeating the same actions",
-                            )
-                            yield from emit_stagnation_halt(
-                                self, last_classified=last_classified,
-                                user_message=user_message, step=step,
-                                swarms=swarms, turn_prose=turn_prose,
-                                turn_findings=turn_findings,
-                            )
-                            return
+                    from .pilot_guards import stagnation_reached
+                    if stagnation_reached(self, _history_text or cleaned_say_text, turn.actions):
+                        # Heal any tool_call pairing from this assistant turn
+                        # before exiting so history stays valid for the next send.
+                        self._sanitize_tool_pairs(
+                            reason="turn auto-halted for repeating the same actions",
+                        )
+                        yield from emit_stagnation_halt(
+                            self, last_classified=last_classified,
+                            user_message=user_message, step=step,
+                            swarms=swarms, turn_prose=turn_prose,
+                            turn_findings=turn_findings,
+                        )
+                        return
                 except Exception:
                     pass
 

@@ -107,6 +107,8 @@ EDIT_FIRST_BLOCKED_KINDS = frozenset({
 # may run before the send-loop stagnation governor ends the turn calmly.
 STAGNATION_STREAK_CAP = 3
 LIVE_STAGNATION_STREAK_CAP = 10
+# Equal steps in a row that end the turn when each one gave a new result.
+WATCH_STREAK_CAP = 200
 # How many keep-alive resume chains are allowed for the same normalized
 # failed/degraded objective before further pilot_resume events are suppressed.
 FAILED_OBJECTIVE_RESUME_CAP = 2
@@ -2926,6 +2928,52 @@ def stagnation_streak_cap(actions: Any = None) -> int:
         cap = 3
     live = bool(actions) and all((getattr(a, "kind", "") or "") in LIVE_KINDS for a in actions)
     return max(cap, LIVE_STAGNATION_STREAK_CAP) if live else cap
+
+
+def note_step_result(session: Any, kind: str, content: str, *ids: str) -> None:
+    """Keep one tool result of the running step for ``stagnation_reached``.
+
+    A refused or replayed call gave nothing new, so it is not kept. The text of
+    a result can name its own call id, which is new each time."""
+    if kind == "wait":
+        session._stagnation_waited = True
+        return
+    text = str(content or "")
+    if text.startswith(("(SUPPRESSED", "[cached repeat")):
+        return
+    for call_id in ids:
+        if call_id:
+            text = text.replace(call_id, "")
+    getattr(session, "_stagnation_results", []).append(hash((kind, text)))
+
+
+def stagnation_reached(session: Any, prose: str, actions: Any) -> bool:
+    """True when the pilot repeats one step and learns nothing new from it.
+
+    A step repeats when its normalized prose and its actions are equal to the
+    step before. It is progress when its result changed: the log of a long build
+    or the size of a download. ``WATCH_STREAK_CAP`` still ends that, because a
+    clock in the output changes without end. A repeat after a ``wait`` gets the
+    limit of a live action."""
+    results, waited = getattr(session, "_stagnation_results", None) or [], getattr(session, "_stagnation_waited", False)
+    session._stagnation_results, session._stagnation_waited = [], False
+    key = (normalize_assistant_prose(prose), fingerprint_turn_actions(actions))
+    if not any(key):
+        return False
+    if key != getattr(session, "_stagnation_key", None):
+        session._stagnation_key, session._stagnation_seen = key, None
+        session._stagnation_streak = session._stagnation_repeats = 1
+        return False
+    session._stagnation_repeats += 1
+    seen = session._stagnation_seen
+    changed = bool(results) and seen is not None and results != seen
+    session._stagnation_streak = 2 if changed else session._stagnation_streak + 1
+    if results:
+        session._stagnation_seen = results
+    cap = stagnation_streak_cap(actions)
+    if waited:
+        cap = max(cap, LIVE_STAGNATION_STREAK_CAP)
+    return session._stagnation_streak >= cap or session._stagnation_repeats >= WATCH_STREAK_CAP
 
 
 def failed_objective_resume_cap() -> int:
