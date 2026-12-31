@@ -433,6 +433,55 @@ def test_building_placeholder_reports_busy_for_lease(tmp_path, monkeypatch):
 
 
 
+def test_requests_to_a_chat_that_loads_wait_and_do_not_block_it(tmp_path, monkeypatch):
+    """A request held the swap lock while it waited for the build, and the build needs that lock."""
+    monkeypatch.setenv("HARNESS_DEFER_COLD_ATTACH", "1")
+    srv, httpd, port = _spin_server()
+    old = srv._runners, srv._pilot, srv._cfg.state_dir
+    gate, began = threading.Event(), threading.Event()
+    replies = {}
+
+    def send(path, body):
+        try:
+            replies[path] = _post(port, path, body, srv._TOKEN).status
+        except urllib.error.HTTPError as e:
+            replies[path] = e.code
+        except OSError as e:
+            replies[path] = repr(e)
+
+    try:
+        srv._cfg.state_dir = str(tmp_path)
+        srv._runners = SessionRunnerRegistry(max_concurrent_sessions=3)
+        sid = srv._sessions.create(title="Loads")["id"]
+        real = _idle_runner(sid=sid)
+        real.dismiss_review = lambda review: True
+
+        def build(*, config=None):
+            began.set()
+            gate.wait(timeout=5.0)
+            return real
+
+        with patch.object(srv, "_build_conversational_pilot", side_effect=build):
+            assert _post(port, "/api/sessions/switch", {"id": sid}, srv._TOKEN).status == 200
+            assert began.wait(5.0)
+            calls = [("/api/session/routine", {"session_id": sid, "every": "soon"}),
+                     ("/api/session/advise", {"session_id": sid}), ("/api/reviews/dismiss", {"id": "r1"})]
+            threads = [threading.Thread(target=send, args=call) for call in calls]
+            for t in threads:
+                t.start()
+            time.sleep(0.3)
+            assert replies == {}
+            gate.set()
+            for t in threads:
+                t.join(12)
+        assert replies.pop("/api/reviews/dismiss") == 200
+        assert set(replies.values()) == {400}, replies
+    finally:
+        gate.set()
+        srv._runners, srv._pilot, srv._cfg.state_dir = old
+        httpd.shutdown()
+
+
 def test_mutation_apis_409_when_deferred_build_fails(tmp_path, monkeypatch):
     """Failed cold build → mutation APIs return clear 409, not AttributeError."""
     import harness.server as srv

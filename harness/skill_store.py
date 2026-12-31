@@ -341,7 +341,8 @@ class SkillStore:
                 if s.strip()
             ]
             approver = (approver_session_id or "").strip()
-            if approver and approver not in sessions:
+            # The chat that made the skill is no independent support.
+            if approver and approver not in sessions and approver != sk.provenance_session:
                 sessions.append(approver)
             sk.admit_sessions = ",".join(sessions)
             sk.admit_support = len(sessions)
@@ -485,7 +486,8 @@ class SkillStore:
             return sk
 
     def propose_update(self, slug: str, new_body: str, new_name: str = "", new_description: str = "", source: str = "",
-                       cue: str = "", evidence: Optional[List[str]] = None) -> Skill:
+                       cue: str = "", evidence: Optional[List[str]] = None,
+                       provenance_session: str = "", provenance_job: str = "") -> Skill:
         with self._lock:
             existing = self.get(slug)
             if not existing:
@@ -503,6 +505,8 @@ class SkillStore:
                 supersedes=root_slug,
                 cue=cue,
                 evidence=list(evidence or []),
+                provenance_session=provenance_session,
+                provenance_job=provenance_job,
             )
             # Stable slug ({root}-patch): re-proposing overwrites the same pending
             # patch rather than creating a new one each time.

@@ -10,7 +10,7 @@
 //! `SEARCH` and its focus. Another crate opens the overlay with `settings::open` or a page with
 //! `settings::focus_page` (React `focusSettingsPage`).
 //!
-//! Keys: [`on_key_capture`] runs before any focused element. Ctrl/Cmd+Shift+J opens the overlay.
+//! Keys: [`on_key_capture`] runs before any focused element. Ctrl/Cmd+, or Ctrl/Cmd+Shift+J opens the overlay.
 //! While it is open, Escape closes a page popover first (`settings::POPOVER`), then clears the
 //! focused search, then closes. The app sends no
 //! other key to the parts under the overlay while it is open.
@@ -209,18 +209,18 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     true
 }
 
-/// Is `ev` Ctrl/Cmd+Shift+J? React accepts the Meta key or the Control key on every platform.
+/// Is `ev` Ctrl/Cmd+, or Ctrl/Cmd+Shift+J? The Meta key and the Control key work on every platform.
 fn is_open_chord(ev: &KeyEvent) -> bool {
-    let j = match &ev.key {
-        Key::Text(t) => t.eq_ignore_ascii_case("j"),
-        Key::Command(c) => c.eq_ignore_ascii_case(&'j'),
+    let is = |want: char| match &ev.key {
+        Key::Text(t) => t.eq_ignore_ascii_case(want.encode_utf8(&mut [0; 4])),
+        Key::Command(c) => c.eq_ignore_ascii_case(&want),
         _ => false,
     };
-    j && ev.mods.shift && (ev.mods.cmd || ev.mods.ctrl || ev.mods.logo)
+    (if ev.mods.shift { is('j') } else { is(',') && !ev.mods.alt }) && (ev.mods.cmd || ev.mods.ctrl || ev.mods.logo)
 }
 
 /// The window key handler that runs before any focused element (`App::on_key_capture`).
-/// Ctrl/Cmd+Shift+J opens the overlay. While it is open, Escape clears the search when the search
+/// Ctrl/Cmd+, or Ctrl/Cmd+Shift+J opens the overlay. While it is open, Escape clears the search when the search
 /// has the focus and text (`onSearchKey`), else it closes the overlay (the `Modal` dismissal).
 pub fn on_key_capture<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if is_open_chord(ev) {
@@ -503,11 +503,13 @@ mod tests {
     }
 
     #[test]
-    fn the_open_chord_is_ctrl_or_cmd_shift_j() {
+    fn the_open_chords_are_comma_and_shift_j() {
         let ev = |key: Key, cmd: bool, ctrl: bool, shift: bool| KeyEvent { key, mods: rune::Mods { shift, cmd, ctrl, ..Default::default() } };
         assert!(is_open_chord(&ev(Key::Text("j".into()), true, false, true)));
         assert!(is_open_chord(&ev(Key::Text("J".into()), false, true, true)));
         assert!(is_open_chord(&ev(Key::Command('j'), true, false, true)));
+        assert!(is_open_chord(&ev(Key::Text(",".into()), true, false, false)));
+        assert!(!is_open_chord(&ev(Key::Text(",".into()), false, false, false)));
         assert!(!is_open_chord(&ev(Key::Text("j".into()), true, false, false)));
         assert!(!is_open_chord(&ev(Key::Text("j".into()), false, false, true)));
         assert!(!is_open_chord(&ev(Key::Text("k".into()), true, false, true)));

@@ -25,7 +25,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("focus-composer", "Focus composer", "input chat prompt", &["mod", "L"]),
     cmd("switch-model", "Switch model", "pilot model picker change llm", &[]),
     cmd("open-swarm", "Open Jobs", "swarm tracker jobs workers puppetmaster", &[]),
-    cmd("open-settings", "Open Settings", "preferences config", &["mod", "shift", "J"]),
+    cmd("open-settings", "Open Settings", "preferences config", &["mod", ","]),
     cmd("open-terminal", "Open Terminal", "shell console", &["mod", "`"]),
     cmd("open-state", "Open State", "files pane status", &[]),
     cmd("open-files", "Open Files", "tree workspace", &[]),

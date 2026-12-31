@@ -463,6 +463,8 @@ def append_failed_declarative_checks_summary(summary: str, declarative_checks) -
 
 
 _TURN_CONTEXT_MARKER = "[context for this turn]"
+# The marker is a paragraph start and a line of its own. In a sentence it is text of the user.
+_TURN_CONTEXT_START = re.compile(r"(?:\A|\n\n)" + re.escape(_TURN_CONTEXT_MARKER) + r"(?:\n|\Z)")
 
 # Separates the static system base from session context composed onto it
 # (pilot identity, MCP catalog). Recompose always cuts here first, so a
@@ -492,19 +494,9 @@ def strip_turn_context_trailer(text: str) -> str:
     """
     if not text:
         return text
-    markers = (
-        f"\n\n{_TURN_CONTEXT_MARKER}\n",
-        f"\n\n{_TURN_CONTEXT_MARKER}",
-        f"{_TURN_CONTEXT_MARKER}\n",
-        _TURN_CONTEXT_MARKER,
-    )
-    cut: int | None = None
-    for marker in markers:
-        idx = text.find(marker)
-        if idx != -1 and (cut is None or idx < cut):
-            cut = idx
-    if cut is not None:
-        text = text[:cut].rstrip()
+    trailer = _TURN_CONTEXT_START.search(text)
+    if trailer is not None:
+        text = text[:trailer.start()].rstrip()
     stripped = text.lstrip()
     if stripped.startswith(_CODEGRAPH_INJECTION_PREFIX):
         return ""
@@ -1539,6 +1531,8 @@ class ConversationalSession(
             "matched": pending.get("matched") or "",
             "status": status,
         }
+        if pending.get("always"):
+            row["always"] = True
         amendment = pending.get("suggested_amendment") or ""
         if amendment:
             row["suggested_amendment"] = amendment
@@ -1569,10 +1563,14 @@ class ConversationalSession(
         if not isinstance(command, str) or not command.strip():
             return None
         # Cryptographic bind: refuse benign-card / evil-hash escalation.
-        # Mismatched rows stay display-only and can never authorize.
-        expected_hash = hashlib.sha256(command.encode("utf-8")).hexdigest()
-        if command_hash != expected_hash:
-            return None
+        # Mismatched rows stay display-only and can never authorize. The guard
+        # can also ask about the command with the interpreter of the workspace.
+        if command_hash != hashlib.sha256(command.encode("utf-8")).hexdigest():
+            from .command_preflight import resolve_command_preflight
+
+            rewritten = resolve_command_preflight(command, self.config.repo or "")["command"]
+            if command_hash != hashlib.sha256(rewritten.encode("utf-8")).hexdigest():
+                return None
         session_id = str(row.get("session_id") or "").strip()
         if not session_id:
             return None
@@ -1597,6 +1595,9 @@ class ConversationalSession(
             "category": str(row.get("category") or ""),
             "reason": str(row.get("reason") or ""),
             "matched": str(row.get("matched") or ""),
+            # The time starts again: the operator could not answer while the chat was closed.
+            "created_at": time.time(),
+            "expires_at": time.time() + APPROVAL_TTL_SECONDS,
         }
         amendment = row.get("suggested_amendment")
         if isinstance(amendment, str) and amendment.strip():
@@ -1613,12 +1614,12 @@ class ConversationalSession(
                 "reason": str(smart.get("reason") or ""),
             }
         else:
-            from .command_allowlist import is_allowlisted
+            from .command_allowlist import allowlist_contains
             from .command_policy import smart_approve as _smart_approve
 
             pending["smart_approve"] = _smart_approve(
                 command,
-                allowlist_hit=is_allowlisted(
+                allowlist_hit=allowlist_contains(
                     command,
                     command_hash=command_hash,
                     workspace_root=pending["workspace_root"],
@@ -1644,6 +1645,8 @@ class ConversationalSession(
             self._approved_commands.clear()
             for pending in restored.values():
                 self._upsert_display_command_approval(pending, status="pending")
+        if restored:
+            self._ensure_approval_sweeper()
 
     def _upsert_display_command_approval(
         self,
@@ -1662,6 +1665,10 @@ class ConversationalSession(
                 isinstance(existing, dict)
                 and existing.get("type") == "command_approval"
                 and existing.get("command_hash") == command_hash
+                # A decided card stays: the same command later is a new question. Only a new
+                # question takes the place of an open one.
+                and (existing.get("approval_id") == row["approval_id"]
+                     or existing.get("status") == status == "pending")
             ):
                 display[i] = row
                 return
@@ -1735,7 +1742,7 @@ class ConversationalSession(
         return dict(pending)
 
     def _ensure_approval_sweeper(self) -> None:
-        if self._approval_sweeper is not None:
+        if getattr(self, "_approval_sweeper", None) is not None:
             return
         stop = getattr(self, "_approval_sweep_stop", None)
         if stop is None:
@@ -1830,9 +1837,15 @@ class ConversationalSession(
         command_hash: str,
         workspace_root: str,
         approve: bool,
+        always: bool = False,
         expected: Optional[ApprovalExpectation] = None,
     ) -> Optional[dict]:
-        """Apply a one-shot operator decision to this session's pending command."""
+        """Apply an operator decision to this session's pending command.
+
+        An approval counts for one run. With *always* the command also goes on
+        the list of the workspace, and later runs do not ask.
+        """
+        from . import seal
         from .approval_identity import approval_turn, get_approval_turn_id
         from .command_allowlist import allowlist_add
         from .turn_identity import new_turn_id
@@ -1851,8 +1864,18 @@ class ConversationalSession(
                 if pending.get("session_id") != self.harness_session_id:
                     raise PermissionError("command approval session does not match")
                 require_current_approval(pending, expected)
+                if approve and always:
+                    # First, so that a list that cannot be saved leaves the card open.
+                    allowlist_add(
+                        str(pending.get("command") or ""),
+                        state_dir=getattr(self, "state_dir", None),
+                        workspace_root=str(pending.get("workspace_root") or ""),
+                        command_hash=command_hash,
+                        sealed=seal.is_sealed(self.harness_session_id or ""),
+                    )
+                    pending["always"] = True
                 self._pending_command_approvals.pop(command_hash, None)
-                if approve:
+                if approve and not always:
                     self._approved_commands.add(command_hash)
                 else:
                     self._approved_commands.discard(command_hash)
@@ -1864,12 +1887,6 @@ class ConversationalSession(
             turn_id = get_approval_turn_id()
             if turn_id:
                 result["turn_id"] = turn_id
-            if approve:
-                allowlist_add(
-                    str(pending.get("command") or ""),
-                    state_dir=getattr(self, "state_dir", None),
-                    workspace_root=str(pending.get("workspace_root") or ""),
-                )
             return result
 
     def decide_command_approval_amendment(
@@ -1886,7 +1903,6 @@ class ConversationalSession(
         ``command_hash`` refer to the amendment (for retry).
         """
         from .approval_identity import approval_turn, get_approval_turn_id
-        from .command_allowlist import allowlist_add
         from .command_policy import suggested_amendment as _suggested_amendment
         from .turn_identity import new_turn_id
 
@@ -1927,11 +1943,6 @@ class ConversationalSession(
             turn_id = get_approval_turn_id()
             if turn_id:
                 result["turn_id"] = turn_id
-            allowlist_add(
-                amendment,
-                state_dir=getattr(self, "state_dir", None),
-                workspace_root=str(result.get("workspace_root") or ""),
-            )
             return result
 
     def register_pending_secret_request(self, payload: dict):
@@ -1951,6 +1962,11 @@ class ConversationalSession(
                 return False
             self._approved_commands.remove(command_hash)
             return True
+
+    def return_command_approval(self, command_hash: str) -> None:
+        """Give an approval back whose command did not run."""
+        with self._command_approval_lock_guard():
+            self._approved_commands.add(command_hash)
 
     def has_pending_swarms(self) -> bool:
         """Background work is in flight: swarm futures or running flows.
@@ -2198,16 +2214,15 @@ class ConversationalSession(
         if not pending_rows:
             return display
         seen = {
-            row.get("command_hash")
+            row.get("approval_id")
             for row in display
             if isinstance(row, dict) and row.get("type") == "command_approval"
         }
         for row in pending_rows:
-            command_hash = row.get("command_hash") or ""
-            if not command_hash or command_hash in seen:
+            if not row.get("command_hash") or row["approval_id"] in seen:
                 continue
             display.append(row)
-            seen.add(command_hash)
+            seen.add(row["approval_id"])
         return display
 
     def has_pending_user_turn(self) -> bool:

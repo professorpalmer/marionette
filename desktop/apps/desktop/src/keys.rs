@@ -14,7 +14,9 @@
 //! | Cmd/Ctrl+W (no Shift, no Alt) | `requestCloseFocusedTab()`, else close the window | [`Hotkey::CloseTab`] |
 //! | Cmd/Ctrl+F (no Shift, no Alt) | `useTranscriptFind` | [`Hotkey::Find`] |
 //! | Cmd/Ctrl+Plus, Minus, 0 | the View menu of Electron (zoom) | [`Hotkey::Zoom`] |
-//! | Cmd/Ctrl+Shift+J | Settings | `mn_settings::on_key_capture` |
+//! | Cmd/Ctrl+, or Cmd/Ctrl+Shift+J | Settings | `mn_settings::on_key_capture` |
+//!
+//! Cmd/Ctrl+Shift+M ([`Hotkey::Mono`]) is new here: Mono, the blank screen with floating panels.
 //!
 //! React ignores each other chord with Shift (`if (e.shiftKey) { ...; return; }`).
 
@@ -29,6 +31,8 @@ pub enum Hotkey {
     NewSession,
     Terminal,
     CloseTab,
+    /// Cmd/Ctrl+Shift+M: Mono, the blank screen with floating panels, and back.
+    Mono,
     /// Find in chat (`useTranscriptFind.tsx`).
     Find,
     /// The View menu of Electron: Zoom In (1), Zoom Out (-1), Actual Size (0).
@@ -71,7 +75,7 @@ pub fn hotkey(ev: &KeyEvent) -> Option<Hotkey> {
         }
     }
     if ev.mods.shift {
-        return None;
+        return (c == 'm' && !ev.mods.alt).then_some(Hotkey::Mono);
     }
     match c {
         // The palette and the close key refuse Alt (`isPaletteShortcut`, `isCloseTabKey`).
@@ -147,7 +151,9 @@ mod tests {
     fn guards() {
         // No Meta or Control: no hotkey.
         assert_eq!(hotkey(&ev("b", false, false, false, false)), None);
-        // Shift: only Cmd+` (and Cmd+Shift+J, which Settings owns).
+        assert_eq!(hotkey(&ev("m", true, false, true, false)), Some(Hotkey::Mono));
+        assert_eq!(hotkey(&ev("m", true, false, false, false)), None);
+        // Shift: only Cmd+` and Cmd+Shift+M (and Cmd+Shift+J, which Settings owns).
         assert_eq!(hotkey(&ev("b", true, false, true, false)), None);
         assert_eq!(hotkey(&ev("j", true, false, true, false)), None);
         // Alt: the palette and the close key refuse it, the App keys do not.

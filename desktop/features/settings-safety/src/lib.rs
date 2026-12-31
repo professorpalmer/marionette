@@ -8,6 +8,7 @@
 //! Each row of the first four groups reads and writes one key of `/api/settings`. A save posts
 //! the one key. The row shows "Saved" for 2 s, or the error under the row.
 
+mod commands;
 mod devices;
 mod seal;
 
@@ -25,7 +26,7 @@ pub const PAGE: &str = "safety";
 const SETTINGS: &str = "/api/settings";
 
 /// The `GET` paths that this page reads.
-pub const WANTS: &[&str] = &[SETTINGS, devices::ENDPOINT, devices::DEVICES, seal::STATUS];
+pub const WANTS: &[&str] = &[SETTINGS, commands::LIST, devices::ENDPOINT, devices::DEVICES, seal::STATUS];
 
 /// The poll while the page shows (0: no timer).
 pub const POLL_MS: u64 = 0;
@@ -532,8 +533,11 @@ fn effort_select<S: ShellHost>(s: &S, value: &str, saving: bool) -> El {
 
 /// The state of a new mount (React `useState`): no save result, no edit, and new groups.
 fn mount<S: ShellHost>(s: &mut S) {
+    // A new mount reads again: the last save reply does not hold over.
+    s.act(Action::ForgetPost(SETTINGS.into()));
     s.act(Action::Local(RESULT.into(), Value::Null));
     s.act(Action::Local(EDITING.into(), Value::Null));
+    commands::mount(s);
     seal::mount(s);
     devices::mount(s);
 }
@@ -597,7 +601,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         "safety-settings",
         "Safety",
         Some("Limits and guards for a run, the agent browser, and the data on this computer. Changes apply on the next turn."),
-        vec![full_auto, turn, workers, browser, seal::group(s), devices::group(s)],
+        vec![full_auto, commands::group(s), turn, workers, browser, seal::group(s), devices::group(s)],
     )
     .on_mount(|s: &mut S, _tx: &mut Tx| mount(s))
 }
@@ -610,6 +614,7 @@ mod tests {
     struct H {
         shell: marionette_ui::Shell,
         field: rune::TextEdit,
+        sent: Vec<(String, Value)>,
     }
     impl ShellHost for H {
         fn shell(&self) -> &marionette_ui::Shell {
@@ -620,8 +625,12 @@ mod tests {
                 Action::Local(k, v) => {
                     self.shell.local.insert(k, v);
                 }
-                Action::ForgetPost(p) | Action::Post { path: p, .. } => {
+                Action::ForgetPost(p) => {
                     self.shell.posts.remove(&p);
+                }
+                Action::Post { path, body } => {
+                    self.shell.posts.remove(&path);
+                    self.sent.push((path, body));
                 }
                 _ => {}
             }
@@ -662,6 +671,18 @@ mod tests {
     }
 
     /// A failed read keeps the devices that the page has.
+    /// Remove posts the id of its row.
+    #[test]
+    fn remove_takes_an_allowed_command_back() {
+        let mut h = H::default();
+        h.shell.store_get(commands::LIST.into(), Ok(json!({ "commands": [{ "id": "a1", "command": "git push --force", "workspace_root": "/w" }] })));
+        let view = |s: &H, _cx: &mut rune::Cx<H>| commands::group(s);
+        let mut rt = rune::Runtime::new(h, view, (600.0, 300.0), rune::Env::new(true, 1.0));
+        rt.frame(0.05);
+        rt.click("safety-command-a1-remove");
+        assert_eq!(rt.state.sent, [("/api/commands/allowed/remove".to_owned(), json!({ "id": "a1" }))]);
+    }
+
     #[test]
     fn a_failed_device_read_keeps_the_list() {
         let mut h = H::default();

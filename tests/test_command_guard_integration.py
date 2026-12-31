@@ -108,17 +108,79 @@ def test_approved_hash_is_one_shot_and_does_not_approve_other_command(
     assert approved[0] is True
     assert command_hash not in session._approved_commands
 
-    # Persistent allowlist (v0.9.306) remembers the exact command across retries;
-    # one-shot hash is still consumed. A different danger command stays gated.
+    # The card said one time, so the second run asks again.
     repeated = session._do_run_command(
         PilotAction(kind="run_command", command=command)
     )
     changed = session._do_run_command(
         PilotAction(kind="run_command", command=command + " --force")
     )
-    assert repeated[0] is True
+    assert repeated[1] == "blocked"
+    session.register_pending_command_approval(command=command, command_hash=command_hash, action_id="call-2")
+    cards = [row["status"] for row in session.export_display_transcript() if row.get("type") == "command_approval"]
+    assert cards == ["approved", "pending"], "the second question is a card of its own"
     assert changed[1] == "blocked"
 
+
+
+def test_always_allow_holds_in_each_path_until_it_is_removed(tmp_path, monkeypatch):
+    from harness.command_allowlist import allowlist_entries, allowlist_remove
+    from harness.command_jobs import _run_registered_command_job
+
+    state_dir = str(tmp_path / "st")
+    command = "ssh prod systemctl stop nginx"
+    command_hash = hashlib.sha256(command.encode()).hexdigest()
+
+    def session(name):
+        out = ConversationalSession(HarnessConfig(repo=str(tmp_path), state_dir=state_dir))
+        out.harness_session_id = name
+        out._auto_mode = out._auto_command_guard = True
+        return out
+
+    def run(target):
+        return target._do_run_command(PilotAction(kind="run_command", command=command))[1]
+
+    monkeypatch.setattr("harness.command_policy.run_cancellable", lambda *a, **k: ("done", 0, "success"))
+    first = session("session-a")
+    pending = first.register_pending_command_approval(
+        command=command, command_hash=command_hash, action_id="call-1")
+    first.decide_command_approval(
+        command_hash=command_hash, workspace_root=pending["workspace_root"], approve=True, always=True,
+        expected=ApprovalExpectation(pending["action_id"], pending["approval_id"]))
+    later = session("session-b")
+    assert [run(first), run(first), run(later)] == ["success"] * 3
+
+    finished = []
+    later._finish_command_job = lambda job_id, **receipt: finished.append(receipt)
+    _run_registered_command_job(later, "job-1", command, str(tmp_path))
+    assert not any("BLOCKED" in str(row.get("summary")) for row in finished)
+
+    (entry,) = allowlist_entries(state_dir)
+    assert allowlist_remove(entry["id"], state_dir)
+    assert run(later) == "blocked"
+
+
+def test_an_approval_that_ran_nothing_is_not_used_up(tmp_path, monkeypatch):
+    """The preflight can rewrite an approved command, and the new form needs its own card."""
+    session = ConversationalSession(HarnessConfig(repo=str(tmp_path), state_dir=str(tmp_path / "st")))
+    session.harness_session_id = "session-a"
+    session._auto_mode = session._auto_command_guard = True
+    command, rewritten = "ssh prod uptime", "/usr/bin/ssh prod uptime"
+    monkeypatch.setattr("harness.command_policy.run_cancellable", lambda *a, **k: ("done", 0, "success"))
+    monkeypatch.setattr("harness.command_preflight.resolve_command_preflight",
+                        lambda *a, **k: {"command": rewritten, "cwd": str(tmp_path), "rewritten": True})
+    statuses = []
+    for _ in range(3):
+        _, status, payload = session._do_run_command(PilotAction(kind="run_command", command=command))
+        statuses.append(status)
+        if status != "blocked":
+            break
+        pending = session.register_pending_command_approval(
+            command=command, command_hash=payload["command_hash"], action_id="call-1")
+        session.decide_command_approval(
+            command_hash=payload["command_hash"], workspace_root=pending["workspace_root"], approve=True,
+            expected=ApprovalExpectation(pending["action_id"], pending["approval_id"]))
+    assert statuses == ["blocked", "blocked", "success"]
 
 
 def test_load_history_restores_pending_approval_for_decide(tmp_path):

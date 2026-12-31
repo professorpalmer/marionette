@@ -457,9 +457,12 @@ impl Client {
         let generation = st.generation;
         st.child = Some((generation, child, stdin));
         let tail = Arc::new(Mutex::new(String::new()));
+        // Closes when the error output ends.
+        let (open, err_end) = mpsc::channel::<()>();
         if let Some(mut err) = stderr {
             let tail = tail.clone();
             let _ = std::thread::Builder::new().name("marionette-computer-err".into()).spawn(move || {
+                let _open = open;
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = err.read(&mut buf) {
                     if n == 0 {
@@ -476,12 +479,12 @@ impl Client {
             });
         }
         let me = Arc::clone(self);
-        let _ = std::thread::Builder::new().name("marionette-computer".into()).spawn(move || me.read(stdout, generation, &tail));
+        let _ = std::thread::Builder::new().name("marionette-computer".into()).spawn(move || me.read(stdout, generation, &tail, &err_end));
         Ok(())
     }
 
     /// The reader of one helper: each line answers the request with its id.
-    fn read(&self, stdout: Option<std::process::ChildStdout>, generation: u64, tail: &Mutex<String>) {
+    fn read(&self, stdout: Option<std::process::ChildStdout>, generation: u64, tail: &Mutex<String>, err_end: &mpsc::Receiver<()>) {
         let mine = |st: &ClientState| st.child.as_ref().is_some_and(|(g, ..)| *g == generation);
         if let Some(out) = stdout {
             let mut reader = BufReader::new(out);
@@ -539,6 +542,8 @@ impl Client {
             None
         });
         let code = code.and_then(|s| s.code()).map_or_else(|| "signal".to_owned(), |c| c.to_string());
+        // The last words can come after the end of the output. A child of the helper can hold them open.
+        let _ = err_end.recv_timeout(Duration::from_millis(500));
         let stderr = lock(tail).trim().to_owned();
         let suffix = if stderr.is_empty() { String::new() } else { format!(": {stderr}") };
         self.stop(&mut st, &format!("Native computer helper exited ({code}){suffix}"));
@@ -1083,7 +1088,7 @@ mod tests {
         let script = dir.join("fake-computer");
         std::fs::write(
             &script,
-            "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\"\\([0-9a-f]*\\)\".*/\\1/')\n  case \"$line\" in\n    *quit*) echo bye >&2; exit 4 ;;\n    *status*) printf '{\"id\":\"%s\",\"ok\":true,\"result\":{\"supported\":true}}\\n' \"$id\" ;;\n    *) printf '{\"id\":\"%s\",\"ok\":false,\"error\":\"Unsupported operation\"}\\n' \"$id\" ;;\n  esac\ndone\n",
+            "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed 's/.*\"id\":\"\\([0-9a-f]*\\)\".*/\\1/')\n  case \"$line\" in\n    *quit*) (sleep 0.1; echo bye >&2) >/dev/null & exit 4 ;;\n    *status*) printf '{\"id\":\"%s\",\"ok\":true,\"result\":{\"supported\":true}}\\n' \"$id\" ;;\n    *) printf '{\"id\":\"%s\",\"ok\":false,\"error\":\"Unsupported operation\"}\\n' \"$id\" ;;\n  esac\ndone\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

@@ -39,6 +39,7 @@ from pmharness.reasoning import extract_reasoning, strip_think_blocks
 from pmharness.think_scrubber import StreamingThinkScrubber
 from pmharness.stream_snapshot import absorb_stream_snapshot
 from .metering import metered
+from .tool_args import settle_tool_arguments
 
 _SUCCESS_CHAT_FINISH = frozenset({"stop", "stop_sequence", "end_turn"})
 _TOOL_CHAT_FINISH = frozenset({"tool_calls", "function_call"})
@@ -94,22 +95,6 @@ def _length_continue_eligible(resp: DriverResponse) -> bool:
     if terminal not in _LENGTH_CHAT_FINISH:
         return False
     return bool((resp.text or "").strip())
-
-
-def _tool_arguments_are_complete(arguments) -> bool:
-    """True when tool arguments are empty or parse as JSON.
-
-    Empty arguments are valid for no-arg tools. Nonempty text that does
-    not parse is truncated mid-stream and must not dispatch.
-    """
-    raw = arguments if isinstance(arguments, str) else ""
-    if not raw.strip():
-        return True
-    try:
-        json.loads(raw)
-    except Exception:
-        return False
-    return True
 
 
 def _tool_call_extras_for(model: str, messages: list) -> list:
@@ -171,8 +156,11 @@ def _executable_stream_tool_calls(assembled: dict, finish_reason: str) -> list:
         name = str(fn.get("name") or "").strip()
         if not name:
             continue
-        if not _tool_arguments_are_complete(fn.get("arguments") or ""):
+        arguments = settle_tool_arguments(fn.get("arguments") or "")
+        if arguments is None:
             continue
+        if arguments:
+            fn["arguments"] = arguments
         out.append(tc)
     return out
 

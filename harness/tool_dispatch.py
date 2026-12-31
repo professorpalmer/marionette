@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -66,6 +67,10 @@ _READ_PDF_FAILURES = (
     "Error: pypdf library is not installed.", "Error: File not found: ",
     "Error: Path is a directory: ", "Error extracting PDF: ",
 )
+# A web page can be a PDF too.
+_WEB_FETCH_FAILURES = (
+    "Refused to fetch web page: ", "Error fetching web page: ") + _READ_PDF_FAILURES
+_WEB_SEARCH_FAILURES = ("Refused to search the web: ", "Error searching the web: ")
 
 
 def _strip_ansi(text: str) -> str:
@@ -1223,14 +1228,25 @@ class ToolDispatchMixin:
         from .web_tools import web_search
         try:
             result_text = web_search(act.query)
+            if result_text.startswith(_WEB_SEARCH_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
 
     def _do_web_fetch(self, act: PilotAction) -> tuple[bool, str, str]:
+        from .command_jobs import save_result_text
         from .web_tools import web_fetch
+
+        def save(text: str) -> str:
+            # The same call can give another page later, so the name has both.
+            name = hashlib.sha256(f"{act.tool_call_id}\n{act.url}".encode("utf-8", "replace")).hexdigest()[:16]
+            return next(filter(None, save_result_text(self, f"page-{name}", text, len(text))), "")
+
         try:
-            result_text = web_fetch(act.url)
+            result_text = web_fetch(act.url, save=save)
+            if result_text.startswith(_WEB_FETCH_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
@@ -2672,7 +2688,7 @@ class ToolDispatchMixin:
 
         try:
             ops = [HashEditOp.from_dict(o) for o in raw_ops]
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             return False, "invalid_arguments", f"hash_edit: invalid op: {e}"
 
         try:
@@ -2699,7 +2715,7 @@ class ToolDispatchMixin:
                 except Exception:
                     self._last_ast_preview = None
             note = getattr(self, "note_working_path", None)
-            if callable(note):
+            if write and callable(note):
                 note(target_path, edited=True)
             return True, "success", result.message
         except UnicodeDecodeError as e:
@@ -2950,33 +2966,39 @@ class ToolDispatchMixin:
             timeout_s_ceiling,
         )
 
+        from .command_preflight import (
+            classify_env_prerequisite_failure,
+            resolve_command_preflight,
+            unbounded_scan_reason,
+        )
+
+        # Before the approval gate: a refused scan must not use up an approval.
+        scan = unbounded_scan_reason(act.command or "")
+        if scan:
+            message = (
+                f"NOT RUN: unbounded scan ({scan}). That walks every project, "
+                f"cache and library on the machine and mostly returns hits from "
+                f"other repos. Scope it to the workspace ({self.config.repo}) or a "
+                f"specific directory, add a depth bound (find -maxdepth, rg "
+                f"--max-depth), or use search_files."
+            )
+            return False, "error", {
+                "output": message,
+                "exit_code": -1,
+                "status": "error",
+                "cwd": self.config.repo,
+                "hint": message,
+            }
+
+        approval = ""
         if getattr(self, "_auto_mode", False) and getattr(self, "_auto_command_guard", None):
             verdict = guard_destructive_command(act.command or "")
             cmd_hash = hashlib.sha256((act.command or "").encode()).hexdigest()
-            approved_set = getattr(self, "_approved_commands", set())
-            consume_approval = getattr(self, "consume_command_approval", None)
+            from .command_allowlist import take_approval
+
             if verdict.danger:
-                from .command_allowlist import allowlist_contains
-                allowlisted = allowlist_contains(
-                    act.command or "",
-                    state_dir=getattr(self, "state_dir", None),
-                    workspace_root=str(self.config.repo or ""),
-                    command_hash=cmd_hash,
-                )
-                if consume_approval is not None:
-                    consumed = bool(consume_approval(cmd_hash))
-                elif cmd_hash in approved_set:
-                    # Fallback one-shot when consume_command_approval is absent.
-                    approved_set.discard(cmd_hash)
-                    consumed = True
-                else:
-                    consumed = False
-                # Allowlist remembers across sessions; one-shot still consumes so
-                # a fresh same-hash re-approval is required without an allowlist hit.
-                approved_for_retry = allowlisted or consumed
-            else:
-                approved_for_retry = True
-            if verdict.danger and not approved_for_retry:
+                approval = take_approval(self, act.command or "", cmd_hash)
+            if verdict.danger and not approval:
                 block_msg = (
                     f"BLOCKED in full-auto: command matches '{verdict.category}' "
                     f"({verdict.reason}; matched: {verdict.matched}). Autonomous "
@@ -2996,32 +3018,6 @@ class ToolDispatchMixin:
                 # Recovery metadata only -- the command is neither run nor saved.
                 blocked.update(blocked_command_recovery(act.command or "", cmd_hash))
                 return False, "blocked", blocked
-            # One-shot is already enforced by consume_command_approval above.
-            # Do not unlocked-discard again: a fresh same-hash re-approval raced
-            # in after consume must survive for its own retry.
-
-        from .command_preflight import (
-            classify_env_prerequisite_failure,
-            resolve_command_preflight,
-            unbounded_scan_reason,
-        )
-
-        scan = unbounded_scan_reason(act.command or "")
-        if scan:
-            message = (
-                f"NOT RUN: unbounded scan ({scan}). That walks every project, "
-                f"cache and library on the machine and mostly returns hits from "
-                f"other repos. Scope it to the workspace ({self.config.repo}) or a "
-                f"specific directory, add a depth bound (find -maxdepth, rg "
-                f"--max-depth), or use search_files."
-            )
-            return False, "error", {
-                "output": message,
-                "exit_code": -1,
-                "status": "error",
-                "cwd": self.config.repo,
-                "hint": message,
-            }
 
         from . import task_container
 
@@ -3042,20 +3038,12 @@ class ToolDispatchMixin:
             rec = recheck_rewritten_input(original_command, effective_command)
             if not rec.allowed:
                 rewritten_hash = hashlib.sha256(effective_command.encode("utf-8")).hexdigest()
-                consume_approval = getattr(self, "consume_command_approval", None)
-                from .command_allowlist import allowlist_contains
+                from .command_allowlist import take_approval
 
-                approved_rewrite = False
-                if consume_approval is not None:
-                    approved_rewrite = bool(consume_approval(rewritten_hash))
-                if not approved_rewrite:
-                    approved_rewrite = allowlist_contains(
-                        effective_command,
-                        state_dir=getattr(self, "state_dir", None),
-                        workspace_root=str(self.config.repo or ""),
-                        command_hash=rewritten_hash,
-                    )
-                if not approved_rewrite:
+                if not take_approval(self, effective_command, rewritten_hash):
+                    if approval == "once":
+                        # The command did not run. The retry needs this approval too.
+                        self.return_command_approval(cmd_hash)
                     from .command_hints import blocked_command_recovery
                     from .command_policy import classify_command
 
@@ -3077,6 +3065,7 @@ class ToolDispatchMixin:
 
         cmd_timeout = foreground_command_timeout(act.timeout_s)
         from .command_jobs import reap_tmp_marionette_worktrees
+        started = time.time()
         if job_id and not in_task_container:
             from .command_jobs import backgrounded_receipt, run_live_foreground
 
@@ -3101,7 +3090,7 @@ class ToolDispatchMixin:
             output, exit_code, run_status = result
             for cmd in reap:
                 try:
-                    reap_tmp_marionette_worktrees(cmd)
+                    reap_tmp_marionette_worktrees(cmd, started)
                 except Exception:
                     pass
         else:
@@ -3120,10 +3109,10 @@ class ToolDispatchMixin:
                     )
             finally:
                 try:
-                    reap_tmp_marionette_worktrees(effective_command)
+                    reap_tmp_marionette_worktrees(effective_command, started)
                     original = act.command or ""
                     if original and original != effective_command:
-                        reap_tmp_marionette_worktrees(original)
+                        reap_tmp_marionette_worktrees(original, started)
                 except Exception:
                     pass
         # Normalize legacy aliases used by older mocks / callers.

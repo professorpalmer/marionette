@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Union
 
+from ..command_allowlist import allowlist_entries, allowlist_remove
 from ..command_approval_identity import ApprovalExpectation, StaleApprovalError
 
 
@@ -14,6 +15,8 @@ class CommandApprovalServices:
     """Explicit dependencies for command approval HTTP handlers."""
 
     get_runners: Callable[[], Any]
+    # The state folder of the sessions, which holds the list of allowed commands.
+    get_state_dir: Callable[[], str] = lambda: ""
 
 
 JsonPayload = Union[dict, list]
@@ -71,6 +74,7 @@ def _decide(
     decide = getattr(runner, "decide_command_approval", None)
     if decide is None:
         return 409, {"error": "session runner cannot accept command approvals"}
+    always = approve and body.get("always") is True
 
     from ..approval_identity import approval_turn
 
@@ -82,13 +86,18 @@ def _decide(
                 workspace_root=workspace_root,
                 expected=_expectation(body),
                 approve=approve,
+                always=always,
             )
     except StaleApprovalError as exc:
         return 409, {"error": str(exc)}
-    except PermissionError as exc:
-        return 403, {"error": str(exc)}
     except ValueError as exc:
         return 400, {"error": str(exc)}
+    except OSError as exc:
+        # A wrong session or folder is a PermissionError with no errno. One with
+        # an errno comes from the file system.
+        if isinstance(exc, PermissionError) and exc.errno is None:
+            return 403, {"error": str(exc)}
+        return 500, {"error": "The list of allowed commands did not save. The command is still blocked."}
     if pending is None:
         return 404, {"error": "pending command approval not found"}
 
@@ -98,6 +107,7 @@ def _decide(
         "approval_id": pending.get("approval_id", ""),
         "action_id": pending.get("action_id", ""),
         "decision": "approved" if approve else "rejected",
+        "always": always,
         "session_id": session_id,
         "workspace_root": pending["workspace_root"],
         "command_hash": command_hash,
@@ -114,7 +124,7 @@ def _decide(
 def post_command_approval(
     body: dict, svc: CommandApprovalServices
 ) -> tuple[int, JsonPayload]:
-    """POST /api/commands/approve."""
+    """POST /api/commands/approve. ``always: true`` also keeps the command for later runs."""
     return _decide(body, svc, approve=True)
 
 
@@ -173,3 +183,22 @@ def post_command_approval_amendment(
         "original_command_hash": pending.get("original_command_hash") or command_hash,
         "retry_command": pending["command"],
     }
+
+
+def get_allowed_commands(svc: CommandApprovalServices) -> tuple[int, JsonPayload]:
+    """GET /api/commands/allowed: what the operator always allows, for Settings."""
+    return 200, {"commands": allowlist_entries(svc.get_state_dir())}
+
+
+def post_allowed_command_remove(
+    body: dict, svc: CommandApprovalServices
+) -> tuple[int, JsonPayload]:
+    """POST /api/commands/allowed/remove. An entry that is gone already is no error."""
+    entry_id = body.get("id")
+    if not isinstance(entry_id, str) or not entry_id:
+        return 400, {"error": "id is required"}
+    try:
+        allowlist_remove(entry_id, svc.get_state_dir())
+    except OSError:
+        return 500, {"error": "The list of allowed commands did not save. The command is still allowed."}
+    return 200, {"commands": allowlist_entries(svc.get_state_dir())}

@@ -520,6 +520,15 @@ _GIT_COMMAND = (
     + r"))*"
 )
 
+# The way from a download to the program that reads it, also through other programs
+# (``| gunzip | sh``) and words before it (``| sudo -E bash``, ``| /usr/bin/env sh``).
+_PIPE_INTO = (
+    r"[^;\n]*(?<!\|)\|(?!\|)&?\s*(?:(?:\S*/)?(?:sudo|env|exec|command|nohup)\s+(?:(?:-|\w+=)\S*\s+)*)*(?:\S*/)?"
+)
+# Short flags of ``git push`` that can stand before another one: ``-uf`` is ``-u -f``.
+# An ``o`` ends them, because its value follows: ``-fo ci.skip``.
+_PUSH_FLAGS = r"[unvqdf46]*"
+
 # Each rule: (category, human reason, compiled regex). Ordered most-severe first.
 # Patterns are matched case-insensitively against the raw command string.
 _RULES = [
@@ -530,6 +539,11 @@ _RULES = [
      # short forms of the long flags that GNU rm accepts (--rec, --f).
      r"(?<![-\w])rm(?=\s)(?=[^\n;|&]*?\s(?:-[a-z]*r[a-z]*\b|--r[ecursiv]*\b))"
      r"(?=[^\n;|&]*?\s(?:-[a-z]*f[a-z]*\b|--f[orce]*\b))[^\n;|&]*"),
+    ("destructive-recursive-delete",
+     "recursive delete of the root or home folder",
+     # Also with no force flag: rm asks only for a write-protected file.
+     r"(?<![-\w])rm(?=\s)(?=[^\n;|&]*?\s(?:-[a-z]*r[a-z]*\b|--r[ecursiv]*\b))[^\n;|&]*?\s"
+     r"[\"']?(?:/|(?:~|\$HOME|\$\{HOME\})[\"']?/?)\*?[\"']?(?=\s|[;|&]|$)"),
     ("destructive-recursive-delete",
      "recursive force delete (Windows cmd)",
      r"\brd(?:\s+/[a-z]+)+\s+" + _WIN_CATASTROPHIC_TARGET),
@@ -557,7 +571,12 @@ _RULES = [
      r"\bssh\s+[^\s]|\bscp\s+|\brsync\s+[^\n]*@[^\s]*:|\brsync\s+[^\n]*::|\bsftp\s+"),
     ("pipe-to-shell",
      "download piped directly into a shell",
-     r"(curl|wget|fetch)\b[^|]*\|\s*(sudo\s+)?(ba|z|k|c|fi|da)?sh\b"),
+     r"(?:curl|wget|fetch)\b" + _PIPE_INTO + r"(?:ba|z|k|c|fi|da)?sh\b"),
+    ("pipe-to-shell",
+     "download piped directly into an interpreter",
+     # With a script or a module as its argument, the program reads the download as data.
+     r"\b(?:curl|wget|fetch)\b" + _PIPE_INTO + r"(?:python|perl|ruby|node|php)[\d.]*"
+     r"\s*(?:-\s*)?(?=[;&|\n)]|$)"),
     ("dynamic-code-exec",
      "execution of base64-decoded or dynamically evaluated content",
      r"base64\s+(-d|--decode)\s*\||\beval\s+\$\("),
@@ -566,7 +585,11 @@ _RULES = [
      r"\b(ba|z|k|c|fi|da)?sh\s+-c\s+.*(curl|wget|fetch)\b"),
     ("force-push",
      "history-rewriting git push",
-     _GIT_COMMAND + r"\s+push\b[^\n]*(--force(?!-with-lease)|\s-f\b)"),
+     _GIT_COMMAND + r"\s+push\b[^\n]*(?:--force(?![-\w])|\s-" + _PUSH_FLAGS + r"f" + _PUSH_FLAGS + r"(?:o|(?![-\w])))"),
+    ("force-push",
+     "git push that overwrites or deletes remote branches",
+     _GIT_COMMAND + r"\s+push\b[^\n;|&]*\s(?:--mirror\b|--prune\b|--delete\b|-" + _PUSH_FLAGS + r"d" + _PUSH_FLAGS
+     + r"(?:o|(?![-\w]))|\+[\w./]|:[\w./])"),
     ("privilege-escalation",
      "privilege escalation",
      r"\bsudo\b|\bsu\s+-|\bdoas\b"),
@@ -604,10 +627,10 @@ def classify_command(command: str) -> CommandVerdict:
     cmd = (command or "").strip()
     if not cmd:
         return CommandVerdict(False, "", "", "")
-    # The shell removes the quotes from a quoted plain word before the program
-    # reads its arguments: `rm '-rf' /` runs as `rm -rf /`.
-    dequoted = _PLAIN_QUOTED.sub(r"\2", cmd)
-    for text in (cmd,) if dequoted == cmd else (cmd, dequoted):
+    # The shell joins a line that ends in a backslash with the next one, and it
+    # removes the quotes from a quoted plain word: `rm '-rf' /` runs as `rm -rf /`.
+    joined = re.sub(r"\\\r?\n", "", cmd)
+    for text in dict.fromkeys((cmd, joined, _PLAIN_QUOTED.sub(r"\2", joined))):
         for cat, reason, rx in _COMPILED:
             m = rx.search(text)
             if m:
@@ -646,9 +669,39 @@ def guard_destructive_command(command: str) -> CommandVerdict:
 
 # Known rewrites only — not a general sanitizer. First rewrite: bare force-push
 # (`--force` / `-f`, but not `--force-with-lease`) → `--force-with-lease`.
-_FORCE_PUSH_LONG = re.compile(r"--force(?!-with-lease)\b", re.IGNORECASE)
-_FORCE_PUSH_SHORT = re.compile(r"(?<![\w-])-f(?![\w-])")
+# One push up to the end of its command, so the flags of the next command stay.
 _GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b", re.IGNORECASE)
+_PUSH_WORD = re.compile(r"""\s+|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&()`"'\\])+|.""", re.DOTALL)
+# The flags of one word, then the push option that can end them.
+_PUSH_SHORT = re.compile("-(" + _PUSH_FLAGS + ")(o.*)?", re.DOTALL)
+_PUSH_VALUE_FLAGS = ("--push-option", "--receive-pack", "--exec", "--repo")
+
+
+def _push_with_lease(cmd: str, start: int) -> tuple:
+    """The words of one push from *start*, with the force flag as a lease, and where they end.
+
+    The value of an option (``-o ci.skip``) and quoted text are no flags.
+    """
+    out, at, is_value = [], start, False
+    while at < len(cmd):
+        word = _PUSH_WORD.match(cmd, at).group(0)
+        if word in tuple(";|&()`") or word.isspace() and "\n" in word:
+            break
+        at += len(word)
+        short = _PUSH_SHORT.fullmatch(word)
+        if word.isspace():
+            pass
+        elif is_value:
+            is_value = False
+        else:
+            is_value = word in _PUSH_VALUE_FLAGS or bool(short and short.group(2) == "o")
+            if word == "--force":
+                word = "--force-with-lease"
+            elif short and "f" in short.group(1):
+                rest = short.group(1).replace("f", "") + (short.group(2) or "")
+                word = "--force-with-lease" + (f" -{rest}" if rest else "")
+        out.append(word)
+    return "".join(out), at
 
 
 def suggested_amendment(command: str) -> str | None:
@@ -658,13 +711,13 @@ def suggested_amendment(command: str) -> str | None:
     Does not invent a general command sanitizer.
     """
     cmd = command or ""
-    if not _GIT_PUSH.search(cmd):
-        return None
-    # Already the safe variant — never rewrite --force-with-lease.
-    if _FORCE_PUSH_LONG.search(cmd) is None and _FORCE_PUSH_SHORT.search(cmd) is None:
-        return None
-    amended = _FORCE_PUSH_LONG.sub("--force-with-lease", cmd)
-    amended = _FORCE_PUSH_SHORT.sub("--force-with-lease", amended)
+    amended, at = "", 0
+    for push in _GIT_PUSH.finditer(cmd):
+        if push.end() < at:
+            continue
+        words, end = _push_with_lease(cmd, push.end())
+        amended, at = amended + cmd[at:push.end()] + words, end
+    amended += cmd[at:]
     if amended == cmd:
         return None
     return amended
@@ -838,7 +891,7 @@ class _OutputPipe:
         self._stream = stream
         self._raw = getattr(stream, "buffer", None)
         self._decoder = io.IncrementalNewlineDecoder(
-            codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+            codecs.getincrementaldecoder("utf-8")("replace"), translate=False)
 
     def read(self):
         """The next text ("" for a part of a character), or None when nothing
@@ -846,7 +899,9 @@ class _OutputPipe:
         if self._raw is None:
             return self._stream.read(65536) or None
         data = self._raw.read1(65536)
-        return self._decoder.decode(data) if data else None
+        # A lone "\r" stays: ``collapse_progress`` needs it. The decoder holds a
+        # last "\r" back, so a "\r\n" never arrives in two parts.
+        return self._decoder.decode(data).replace("\r\n", "\n") if data else None
 
     def finish(self) -> str:
         """The rest of a character that the command never completed."""
@@ -893,6 +948,7 @@ def _run_cancellable_wait(
         return live.timeout() if live is not None else timeout
 
     from harness.child_env import SubmittedSecretMask
+    from harness.progress_frames import collapse_progress
 
     mask = SubmittedSecretMask()
 
@@ -904,7 +960,7 @@ def _run_cancellable_wait(
             return
         output_chunks.append(chunk)
         if live is not None:
-            live.append(chunk)
+            live.append(chunk.replace("\r", "\n"))
 
     # Set the pipe to non-blocking so we can read from it without stalling.
     nonblocking = False
@@ -1032,7 +1088,10 @@ def _run_cancellable_wait(
     if total_read > MAX_CAPTURED_OUTPUT or status == "truncated":
         # The cap counts UTF-8 bytes, not characters.
         output = output.encode("utf-8", "replace")[:MAX_CAPTURED_OUTPUT].decode("utf-8", "ignore")
+        output = collapse_progress(output)
         output += f"\n\n[output truncated at {int(MAX_CAPTURED_OUTPUT / 1024 / 1024)} MiB cap]"
+    else:
+        output = collapse_progress(output)
     exit_code = proc.returncode if proc.returncode is not None else -1
     if status == "truncated":
         exit_code = -1

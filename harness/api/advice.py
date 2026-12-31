@@ -6,7 +6,7 @@ import re
 import threading
 from contextlib import nullcontext
 
-from .session_control import _goal_pilot, SessionControlServices
+from .session_control import _goal_pilot, _still_owner, SessionControlServices
 from ..advisor_consult import AdvisorService, AdviceConflict
 from ..pilot_replacement import input_publication
 
@@ -37,10 +37,12 @@ def get_advice(session_id, svc: SessionControlServices):
 
 def post_advise(body, svc: SessionControlServices):
     session_id = body.get("session_id")
+    pilot, err = _owner(session_id, svc)
+    if err:
+        return err
     with svc.pilot_swap_lock or nullcontext():
-        pilot, err = _owner(session_id, svc)
-        if err:
-            return err
+        if not _still_owner(svc, session_id, pilot):
+            return 409, {"error": "The session changed", "code": "session_changed"}
         try:
             with input_publication(pilot):
                 snapshot = copy.deepcopy([
@@ -72,10 +74,12 @@ def post_advice_cancel(body, svc: SessionControlServices):
 def post_routine(body, svc: SessionControlServices):
     from .schedules import post_schedules_add
     session_id = body.get("session_id")
+    pilot, err = _owner(session_id, svc)
+    if err:
+        return err
     with svc.pilot_swap_lock or nullcontext():
-        pilot, err = _owner(session_id, svc)
-        if err:
-            return err
+        if not _still_owner(svc, session_id, pilot):
+            return 409, {"error": "The session changed", "code": "session_changed"}
         match = re.fullmatch(r"([1-9][0-9]*)([mhd])", str(body.get("every", "")))
         if not match:
             return 400, {"error": "Use an elapsed interval such as 5m, 90m, or 2h"}

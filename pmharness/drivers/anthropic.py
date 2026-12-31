@@ -33,6 +33,7 @@ from .prompt_cache import (
 from .retry import with_retry
 from pmharness.reasoning import extract_reasoning, strip_think_blocks
 from .metering import metered
+from .tool_args import settle_tool_arguments
 
 
 # OAuth requests identify as Claude Code. The API refuses a model to a client
@@ -1057,17 +1058,9 @@ class AnthropicDriver(CacheRefreshDriver):
         for idx in sorted(tool_blocks.keys()):
             tb = tool_blocks[idx]
             args = tb["args"] or "{}"
-            # Validate the assembled JSON. If it's malformed (truncated mid-stream,
-            # e.g. the response hit max_tokens during a large edit_file), KEEP the
-            # raw partial string rather than silently replacing it with "{}" --
-            # the harness's parse_tool_calls detects the broken JSON and asks the
-            # model to retry with smaller args, instead of the args just vanishing.
-            try:
-                json.loads(args)
-            except Exception:
-                # leave `args` as the raw (broken) partial so downstream parsing
-                # flags it as truncated/invalid rather than an empty call.
-                pass
+            # Cut JSON (for example max_tokens in a large edit_file) stays as it
+            # is, so parse_tool_calls reports a cut call and not an empty one.
+            args = settle_tool_arguments(args) or args
             tool_calls.append({
                 "id": tb["id"],
                 "type": "function",

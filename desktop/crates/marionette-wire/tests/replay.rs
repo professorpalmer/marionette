@@ -321,6 +321,16 @@ fn an_approval_card_stays_in_its_turn() {
     assert_eq!(parts[1]["id"], "approval-ab");
     assert_eq!(parts[1]["state"]["input"]["command"], "rm -rf build");
 
+    // A second question for the same command in one turn is a second card with its own id.
+    let mut twice = display.as_array().unwrap().clone();
+    twice[2]["status"] = "approved".into();
+    let mut second = display[2].clone();
+    second["approval_id"] = "ap2".into();
+    twice.insert(3, second);
+    let page = messages_page("s", &twice);
+    let ids: Vec<&Value> = page["data"][1]["content"].as_array().unwrap().iter().filter(|p| p["name"] == marionette_wire::APPROVAL_TOOL).map(|p| &p["id"]).collect();
+    assert_eq!(ids, ["approval-ab", "approval-ap2"]);
+
     let mut turn = Turn::new("s", "r");
     let frame = serde_json::json!({"kind": "command_approval_pending", "data": {"command": "rm -rf build", "command_hash": "ab"}});
     let first = turn.frame(&frame, 1);

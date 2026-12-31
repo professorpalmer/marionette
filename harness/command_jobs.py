@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 import threading
 from typing import Any, Callable, Dict, Optional
 
@@ -43,11 +44,12 @@ _ACTIVE_COMMAND_LAUNCHES: set[str] = set()
 _TMP_MARIONETTE_RE = re.compile(r"/tmp/marionette[-_./A-Za-z0-9]+")
 
 
-def reap_tmp_marionette_worktrees(command: str) -> list[str]:
-    """Remove /tmp/marionette-* git worktrees named in a backgrounded command.
+def reap_tmp_marionette_worktrees(command: str, started: float) -> list[str]:
+    """Remove the /tmp/marionette-* git worktrees that a command made and left.
 
     A script trap never runs when the job is backgrounded or killed, so
-    detached worktrees leak. Only paths under /tmp/marionette are touched.
+    detached worktrees leak. Only paths under /tmp/marionette are touched, and
+    only worktrees that are newer than *started*, the start of the command.
     """
     removed: list[str] = []
     candidates: set[str] = set()
@@ -57,21 +59,19 @@ def reap_tmp_marionette_worktrees(command: str) -> list[str]:
             prefix = raw.split("XXXX")[0]
             candidates.update(glob.glob(prefix + "*"))
         else:
-            if os.path.isdir(raw):
-                candidates.add(raw)
-            parent = os.path.dirname(raw)
-            base = os.path.basename(raw)
-            if parent == "/tmp" and base:
-                candidates.update(glob.glob(os.path.join("/tmp", base + ".*")))
-                candidates.update(glob.glob(os.path.join("/tmp", base + "*")))
+            candidates.add(raw)
     for path in sorted(candidates):
         real = os.path.realpath(path)
         if not real.startswith("/tmp/marionette"):
             continue
         if not os.path.isdir(real):
             continue
-        gitdir = os.path.join(real, ".git")
-        if not os.path.exists(gitdir):
+        # Git writes the .git file of a worktree one time, when it makes the worktree.
+        marker = os.path.join(real, ".git")
+        try:
+            if not os.path.isfile(marker) or os.path.getmtime(marker) < started - 1:
+                continue
+        except OSError:
             continue
         try:
             subprocess.run(
@@ -589,6 +589,7 @@ def _run_registered_command_job(
     cwd: str,
 ) -> None:
     """Thread body: mark running, execute, persist terminal receipt."""
+    started = time.time()
     # Late/duplicate workers must not reopen a child that already settled.
     existing = lookup_command_job(session, job_id)
     if existing is not None and command_job_recovery_state(existing) == "terminal":
@@ -613,18 +614,9 @@ def _run_registered_command_job(
 
             verdict = guard_destructive_command(command)
             cmd_hash = hashlib.sha256(command.encode("utf-8")).hexdigest()
-            approved = False
-            consume = getattr(session, "consume_command_approval", None)
-            if verdict.danger:
-                if callable(consume):
-                    approved = bool(consume(cmd_hash))
-                else:
-                    approved_set = getattr(session, "_approved_commands", set())
-                    if cmd_hash in approved_set:
-                        approved_set.discard(cmd_hash)
-                        approved = True
-            else:
-                approved = True
+            from harness.command_allowlist import take_approval
+
+            approved = not verdict.danger or take_approval(session, command, cmd_hash)
             if verdict.danger and not approved:
                 finish = getattr(session, "_finish_command_job", None)
                 if callable(finish):
@@ -709,7 +701,7 @@ def _run_registered_command_job(
         _settle_background_run(session, job_id, output, exit_code, run_status)
     finally:
         try:
-            reap_tmp_marionette_worktrees(command)
+            reap_tmp_marionette_worktrees(command, started)
         except Exception:
             pass
 
@@ -840,7 +832,7 @@ def run_live_foreground(
             release_command_job_launch(session, job_id)
             for cmd in reap_commands:
                 try:
-                    reap_tmp_marionette_worktrees(cmd)
+                    reap_tmp_marionette_worktrees(cmd, live.started_at)
                 except Exception:
                     pass
 
@@ -935,36 +927,39 @@ def spill_oversized_command_output(
     persisted = redact(text)
     meta["output_preview"] = _bounded_preview(persisted)
 
+    meta["spill_uri"], meta["spill_path"] = save_result_text(session, result_id, persisted, len(text))
+    return meta
+
+
+def save_result_text(session: Any, result_id: str, persisted: str, chars: int) -> tuple:
+    """Write *persisted* to the result store: ``(spill uri, path)``, "" for a part that failed."""
     state_dir = (
         getattr(session, "_state_dir_or_tempdir", None)
         or getattr(session, "state_dir", None)
         or ""
     )
     if not state_dir:
-        return meta
+        return "", ""
     session_id = str(getattr(session, "harness_session_id", "") or "")
     try:
-        from harness.context_budget import spill_to_disk
+        from harness.context_budget import _index_hash, spill_to_disk
         from harness.spill_registry import register_spill, spill_uri
 
         path = spill_to_disk(persisted, result_id, state_dir, dedupe=False, session_id=session_id)
         uri = spill_uri(session_id, result_id) if session_id else None
-        if uri and path:
-            from harness.context_budget import _index_hash
-
-            register_spill(
+        # An address that is not in the index does not open. The path still does.
+        if uri and path and not register_spill(
                 state_dir=state_dir,
                 session_id=session_id,
                 tool_call_id=result_id,
                 path=path,
-                chars=len(text),
+                chars=chars,
                 content_hash=_index_hash(hashlib.sha256(persisted.encode("utf-8")).hexdigest(), session_id),
-            )
-        meta["spill_uri"] = uri or ""
-        meta["spill_path"] = path or ""
+        ):
+            uri = ""
+        return uri or "", path or ""
     except Exception:
-        pass
-    return meta
+        return "", ""
 
 
 def _hidden_errors(text: str, kept: int) -> str:

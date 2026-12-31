@@ -229,7 +229,15 @@ _CONTEXT_PATTERNS = [
     # "Input tokens (N) exceed the model context limit" (OpenCode, MIT).
     "input too long: model context limit", "configured input limit",
     "the model context limit",
+    # llama.cpp server: "request (52011 tokens) exceeds the available context
+    # size (32768 tokens), try increasing it", type exceed_context_size_error.
+    # vLLM: "The decoder prompt (length 9000) is longer than the maximum model
+    # length of 8192." (Idea from domyn-agents, Apache-2.0.)
+    "exceeds the available context size", "exceed_context_size_error",
 ]
+# The encoder prompt of vLLM is a picture or a sound: a smaller history does not fix it.
+_DECODER_PROMPT_TOO_LONG = re.compile(
+    r"\bdecoder prompt \(length \d+\) is longer than the maximum model length")
 
 # A request over a provider cap on images or on body bytes. These come as a
 # 400 that names no context window, and the same images fail the next turn
@@ -370,6 +378,7 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     )
     if not throttled and (
         any(p in msg for p in _CONTEXT_PATTERNS) or media_or_size_limit(msg)
+        or _DECODER_PROMPT_TOO_LONG.search(msg)
     ):
         # Guard: a 401 mentioning a context hint is still auth.
         if http_status not in (401, 403):

@@ -89,8 +89,8 @@ def test_post_routine_binds_the_owned_session_driver():
     class Svc:
         pilot_swap_lock = None
 
-        def get_session(self, session_id):
-            return type("S", (), {})()
+        def get_runners(self):
+            return {"session-A": pilot}
 
     def fake_owner(session_id, svc):
         if session_id != "session-A":

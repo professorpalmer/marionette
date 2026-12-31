@@ -87,6 +87,9 @@ pub fn settles<S: ShellHost>(s: &S) -> Vec<El> {
             done(s);
             let verb = p["verb"].as_str().unwrap_or("").to_owned();
             match r {
+                Ok(v) if v["pending_admit"] == true && v["support"] == 0 => {
+                    set(s, MSG, json!("This chat made the skill, so its approval does not count. Approve it from a different chat."));
+                }
                 Ok(v) if v["pending_admit"] == true => {
                     set(s, MSG, json!(format!("Approval {} of {} saved. Approve again from a different chat.", v["support"], v["needed"])));
                 }

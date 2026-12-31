@@ -18,9 +18,9 @@ pub const APPROVE_AMENDMENT: &str = "/api/commands/approve-amendment";
 pub const REJECT: &str = "/api/commands/reject";
 
 /// The text of the retry turn (`maybeRunApprovedCommandRetry`).
-const RETRY: &str = "The operator approved one execution of this exact command. Retry it without changing any character, then continue the objective:\n\n";
+const RETRY: &str = "The operator approved this exact command. Run it one time without changing any character, then continue the objective:\n\n";
 /// The same for more than one card.
-const RETRY_EACH: &str = "The operator approved one execution of each of these exact commands. Retry each one without changing any character, then continue the objective:\n\n";
+const RETRY_EACH: &str = "The operator approved these exact commands. Run each of them one time without changing any character, then continue the objective:\n\n";
 
 /// The text of a decision that the backend refused because the card is old.
 const CHANGED: &str = "This approval changed. Refresh the conversation and review the current card.";
@@ -42,7 +42,8 @@ type Key = (String, String);
 struct Inflight {
     path: String,
     key: Key,
-    approve: bool,
+    /// What the card shows when the post works.
+    done: ApprovalStatus,
     /// False after a Stop: the command does not run again by itself.
     retry: bool,
 }
@@ -104,7 +105,7 @@ pub fn decide(h: &mut Host, session: &str, row: &Value, decision: Decision) {
         return;
     }
     let path = match decision {
-        Decision::Approve => APPROVE,
+        Decision::Approve | Decision::Always => APPROVE,
         Decision::Amendment => APPROVE_AMENDMENT,
         Decision::Reject => REJECT,
     };
@@ -113,9 +114,17 @@ pub fn decide(h: &mut Host, session: &str, row: &Value, decision: Decision) {
     // The backend ignores the number.
     let path = format!("{path}?n={}", h.approvals.sent);
     h.approvals.local.insert(key.clone(), Local { status: ApprovalStatus::Approving, error: String::new(), refresh_required: false });
-    let approve = decision != Decision::Reject;
-    h.approvals.inflight.push(Inflight { path: path.clone(), key, approve, retry: approve });
-    h.act(Action::Post { path, body: body(session, row) });
+    let done = match decision {
+        Decision::Approve | Decision::Amendment => ApprovalStatus::Approved,
+        Decision::Always => ApprovalStatus::Always,
+        Decision::Reject => ApprovalStatus::Rejected,
+    };
+    h.approvals.inflight.push(Inflight { path: path.clone(), key, done, retry: decision != Decision::Reject });
+    let mut body = body(session, row);
+    if decision == Decision::Always {
+        body["always"] = true.into();
+    }
+    h.act(Action::Post { path, body });
 }
 
 /// The step after the reply of each decision post. Returns true when it changed the state.
@@ -133,7 +142,7 @@ pub fn follow(h: &mut Host) -> bool {
 
 fn decided(h: &mut Host, f: Inflight, res: &Result<Value, String>) {
     let local = match res {
-        Ok(_) => Local { status: if f.approve { ApprovalStatus::Approved } else { ApprovalStatus::Rejected }, error: String::new(), refresh_required: false },
+        Ok(_) => Local { status: f.done, error: String::new(), refresh_required: false },
         Err(e) => {
             let refresh = ["stale_approval", "approval_refresh_required", "unsupported_approval_protocol"].iter().any(|c| e.contains(c));
             Local { status: ApprovalStatus::Error, error: if refresh { CHANGED.to_owned() } else { e.clone() }, refresh_required: refresh }
@@ -201,6 +210,22 @@ mod tests {
         assert_eq!(h.approvals.card("s1", ApprovalCard::from_row(&row())).status, ApprovalStatus::Approved);
         assert!(h.busy("s1"), "the retry turn runs");
         assert!(h.approvals.retry.is_empty());
+    }
+
+    /// Only the always button asks the backend to keep the command.
+    #[test]
+    fn always_is_a_separate_decision() {
+        let mut h = host();
+        decide(&mut h, "s1", &row(), Decision::Always);
+        assert_eq!(h.shell.post_bodies[&format!("{APPROVE}?n=1")]["always"], true);
+        h.shell.store_post(format!("{APPROVE}?n=1"), Ok(json!({"ok": true, "retry_command": "rm -rf build"})));
+        follow(&mut h);
+        assert_eq!(h.approvals.card("s1", ApprovalCard::from_row(&row())).status, ApprovalStatus::Always);
+        assert!(h.busy("s1"), "the retry turn runs");
+        let mut once = row();
+        once["approval_id"] = "ap2".into();
+        decide(&mut h, "s1", &once, Decision::Approve);
+        assert!(h.shell.post_bodies[&format!("{APPROVE}?n=2")]["always"].is_null());
     }
 
     fn approve(h: &mut Host, id: &str, command: &str) {

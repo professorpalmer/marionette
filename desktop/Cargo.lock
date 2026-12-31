@@ -902,6 +902,7 @@ dependencies = [
  "mn-header",
  "mn-history",
  "mn-jobs",
+ "mn-mono",
  "mn-onboarding",
  "mn-palette",
  "mn-panelbar",
@@ -1131,6 +1132,14 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "serde_json",
+]
+
+[[package]]
+name = "mn-mono"
+version = "0.0.1"
+dependencies = [
+ "marionette-ui",
+ "rune",
 ]
 
 [[package]]

@@ -31,6 +31,7 @@ from .cache_refresh import CacheRefreshDriver, cache_foreground
 from .retry import with_retry
 from pmharness.stream_snapshot import absorb_stream_snapshot
 from .metering import metered
+from .tool_args import settle_tool_arguments
 
 
 DEFAULT_CODEX_BASE = "https://chatgpt.com/backend-api/codex"
@@ -530,7 +531,7 @@ def _extract_text_and_tools(raw: dict) -> Tuple[str, list, str]:
                 "type": "function",
                 "function": {
                     "name": item.get("name") or "",
-                    "arguments": item.get("arguments")
+                    "arguments": settle_tool_arguments(item["arguments"]) or item["arguments"]
                     if isinstance(item.get("arguments"), str)
                     else json.dumps(item.get("arguments") or {}),
                 },

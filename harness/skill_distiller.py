@@ -138,24 +138,6 @@ CLASSIFY_SYSTEM = (
 )
 
 
-def _parse_classify_response(text: str) -> Optional[dict]:
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    raw = text[start:end + 1]
-    try:
-        obj = json.loads(raw)
-    except json.JSONDecodeError:
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(raw))
-        except json.JSONDecodeError:
-            return None
-    if not isinstance(obj, dict):
-        return None
-    return obj
-
-
 def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
     """Ask pilot to classify candidate against the shortlist of existing skills.
     Returns the parsed classification dict or a fallback dict."""
@@ -187,7 +169,7 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
         resp = pilot.complete(prompt, system=CLASSIFY_SYSTEM)
     text = getattr(resp, "text", "") or ""
     
-    parsed = _parse_classify_response(text)
+    parsed = _first_object(text)
     if not parsed:
         return {"verdict": "new", "slug": ""}
         
@@ -197,58 +179,35 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
         
     if verdict in ("duplicate", "update"):
         slug = parsed.get("slug")
-        if not slug or slug not in shortlist_slugs:
+        if not isinstance(slug, str) or slug.strip() not in shortlist_slugs:
             return {"verdict": "new", "slug": ""}
             
     return parsed
 
 
-def _escape_ctrl_in_strings(s: str) -> str:
-    """Escape raw newlines/tabs that appear inside JSON string literals so a
-    lenient model envelope still parses."""
-    out = []
-    in_str = False
-    esc = False
-    for ch in s:
-        if esc:
-            out.append(ch); esc = False; continue
-        if ch == "\\":
-            out.append(ch); esc = True; continue
-        if ch == '"':
-            in_str = not in_str; out.append(ch); continue
-        if in_str and ch == "\n":
-            out.append("\\n"); continue
-        if in_str and ch == "\t":
-            out.append("\\t"); continue
-        if in_str and ch == "\r":
-            out.append("\\r"); continue
-        out.append(ch)
-    return "".join(out)
+def _first_object(text: str) -> Optional[dict]:
+    """The first JSON object in the reply of a model, None when it is broken.
+
+    Raw line breaks in a string are allowed.
+    """
+    start = re.search(r'\{\s*"', text)
+    if not start:
+        return None
+    try:
+        return json.JSONDecoder(strict=False).raw_decode(text, start.start())[0]
+    except (ValueError, RecursionError):
+        return None
 
 
 def _parse_envelope(text: str) -> Optional[Candidate]:
-    # find the first {...} JSON object
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        return None
-    raw = text[start:end + 1]
-    try:
-        obj = json.loads(raw)
-    except json.JSONDecodeError:
-        # models often emit literal newlines/tabs inside JSON string values,
-        # which strict JSON rejects. Escape control chars inside strings and retry.
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(raw))
-        except json.JSONDecodeError:
-            return None
-    name = (obj.get("name") or "").strip()
+    obj = _first_object(text) or {}
+    name = str(obj.get("name") or "").strip()
     if not name:
         return None
     return Candidate(
         name=name,
-        description=(obj.get("description") or "").strip(),
-        body=(obj.get("body") or "").strip(),
+        description=str(obj.get("description") or "").strip(),
+        body=str(obj.get("body") or "").strip(),
         cue=" ".join(str(obj.get("cue") or "").split()),
         evidence=_coerce_evidence(obj.get("evidence")),
     )
@@ -298,6 +257,8 @@ def distill_session(pilot, objective: str, findings: List[dict],
     cand = _parse_envelope(getattr(resp, "text", "") or "")
     if not cand:
         return {"status": "skipped", "reason": "no reusable lesson"}
+    if not cand.body:
+        return {"status": "skipped", "reason": "no body"}
     if not cand.cue:
         return {"status": "skipped", "reason": "no cue"}
     if not cand.evidence:
@@ -308,16 +269,21 @@ def distill_session(pilot, objective: str, findings: List[dict],
     if not cand.evidence:
         return {"status": "skipped", "reason": "evidence not grounded in findings"}
 
+    def _propose_change(target: Skill, name: str, description: str, body: str, status: str) -> dict:
+        if target.state == "archived":
+            # The user put it away.
+            return {"status": "skipped", "reason": "a skill with this name is archived", "slug": target.slug}
+        if target.body.strip() == body.strip():
+            return {"status": "duplicate", "slug": target.slug}
+        patch = store.propose_update(slug=target.slug, new_body=body, new_name=name, new_description=description,
+                                     source=source, cue=cand.cue, evidence=list(cand.evidence), **_provenance_fields())
+        return {"status": status, "slug": patch.slug, "name": patch.name, "supersedes": target.slug}
+
     def _propose_new() -> dict:
         same_name = store.get(Skill(name=cand.name).slug)
-        if same_name is not None and same_name.state == "active":
-            # A new file would take the place of the skill that the user approved.
-            if same_name.body.strip() == cand.body.strip():
-                return {"status": "duplicate", "slug": same_name.slug}
-            patch = store.propose_update(slug=same_name.slug, new_body=cand.body, new_name=cand.name,
-                                         new_description=cand.description, source=source, cue=cand.cue,
-                                         evidence=list(cand.evidence))
-            return {"status": "proposed", "slug": patch.slug, "name": patch.name}
+        if same_name is not None and same_name.state != "pending":
+            # A new file would take the place of the skill that the user approved or put away.
+            return _propose_change(same_name, cand.name, cand.description, cand.body, "proposed")
         skill = Skill(name=cand.name, description=cand.description, body=cand.body,
                       state="pending", source=source, cue=cand.cue,
                       evidence=list(cand.evidence), **_provenance_fields())
@@ -329,62 +295,18 @@ def distill_session(pilot, objective: str, findings: List[dict],
         return _propose_new()
 
     classification = _classify_candidate(pilot, cand, shortlist)
-    verdict = classification.get("verdict", "new")
 
-    if verdict == "duplicate":
-        slug = classification.get("slug")
-        if not isinstance(slug, str):
-            slug = ""
-        return {"status": "duplicate", "slug": slug}
+    def said(key: str) -> str:
+        value = classification.get(key)
+        return value.strip() if isinstance(value, str) else ""
 
-    elif verdict == "update":
-        slug = classification.get("slug")
-        if not isinstance(slug, str):
-            slug = ""
-        slug = slug.strip()
-
-        merged_body = classification.get("merged_body")
-        if not isinstance(merged_body, str):
-            merged_body = ""
-        merged_body = merged_body.strip()
-        if not merged_body:
-            merged_body = cand.body
-
-        merged_name = classification.get("merged_name")
-        if not isinstance(merged_name, str):
-            merged_name = ""
-        merged_name = merged_name.strip() or cand.name
-
-        merged_desc = classification.get("merged_description")
-        if not isinstance(merged_desc, str):
-            merged_desc = ""
-        merged_desc = merged_desc.strip() or cand.description
-
-        existing = store.get(slug) if slug else None
-        if existing:
-            if merged_body != existing.body:
-                patch_skill = store.propose_update(
-                    slug=slug,
-                    new_body=merged_body,
-                    new_name=merged_name,
-                    new_description=merged_desc,
-                    source=source,
-                    cue=cand.cue,
-                    evidence=cand.evidence,
-                )
-                return {
-                    "status": "patch_proposed",
-                    "slug": patch_skill.slug,
-                    "supersedes": slug,
-                    "name": patch_skill.name
-                }
-            else:
-                return {"status": "duplicate", "slug": slug}
-        else:
-            return _propose_new()
-
-    else:
+    if classification.get("verdict") == "duplicate":
+        return {"status": "duplicate", "slug": said("slug")}
+    target = store.get(said("slug")) if classification.get("verdict") == "update" and said("slug") else None
+    if target is None:
         return _propose_new()
+    return _propose_change(target, said("merged_name") or cand.name, said("merged_description") or cand.description,
+                           said("merged_body") or cand.body, "patch_proposed")
 
 
 # ---- Rules distillation -----------------------------------------------------
@@ -432,25 +354,19 @@ def distill_rules(pilot, objective: str, findings: List[dict],
     with attribution(purpose="skill_distill"):
         resp = pilot.complete(prompt, system=RULES_SYSTEM)
     text = getattr(resp, "text", "") or ""
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        return {"status": "skipped", "reason": "no envelope"}
-    try:
-        obj = json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
-        try:
-            obj = json.loads(_escape_ctrl_in_strings(text[start:end + 1]))
-        except json.JSONDecodeError:
-            return {"status": "skipped", "reason": "parse failed"}
+    obj = _first_object(text)
+    if obj is None:
+        return {"status": "skipped", "reason": "parse failed" if "{" in text else "no envelope"}
     proposed, dups = [], []
-    for r in (obj.get("rules") or [])[:3]:
-        rtext = (r.get("text") or "").strip()
+    rules = obj.get("rules")
+    for r in [r for r in (rules if isinstance(rules, list) else []) if isinstance(r, dict)][:3]:
+        rtext = str(r.get("text") or "").strip()
         if not rtext:
             continue
         dup = store.exists_similar(rtext)
         if dup:
             dups.append(dup); continue
-        rule = Rule(text=rtext, scope=(r.get("scope") or "global").strip(),
+        rule = Rule(text=rtext, scope=str(r.get("scope") or "global").strip(),
                     state="pending", source=source)
         store.add(rule)
         proposed.append(rule.slug)

@@ -1,4 +1,5 @@
 import os
+import re
 import socket
 import tempfile
 import pytest
@@ -110,6 +111,49 @@ def test_web_fetch_html(mock_urlopen):
     assert "color: red" not in res
     assert "console.log" not in res
 
+
+
+def test_the_rest_of_a_long_page_stays_readable(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from harness import web_tools
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+
+    lines = [f"line {i}: " + "x" * 60 for i in range(1, 1001)] + ["the answer is 42"]
+    page = "\n".join(lines).encode()
+
+    class Response:
+        headers = {"Content-Type": "text/plain"}
+
+        def read(self, _limit):
+            return page
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    monkeypatch.setattr(web_tools, "is_safe_url_pinned", lambda _url: (True, "", "93.184.216.34"))
+    monkeypatch.setattr(web_tools, "_safe_urlopen", lambda *_a, **_k: Response())
+    session = ConversationalSession(HarnessConfig(state_dir=str(tmp_path), repo=str(tmp_path)))
+    session.harness_session_id = "web-page"
+    ok, _, text = session._do_web_fetch(SimpleNamespace(url="https://docs.example/a", tool_call_id="c1"))
+    assert ok and "the answer is 42" not in text
+    address = re.search(r"spill://\S+(?=:)", text).group(0)
+    start = int(re.search(r"start_line (\d+)", text).group(1))
+    # The first line of the rest is the one that the cut went through.
+    assert f"line {start}: " in text and f"line {start + 1}: " not in text
+    ok, _, rest = session._do_read_file(SimpleNamespace(path=address, start_line=990, limit=20, arguments={}))
+    assert ok and "the answer is 42" in rest
+
+    # A page of one long line has a second part to read too.
+    page = b"x" * 90_000 + b"the answer is 43"
+    _, _, text = session._do_web_fetch(SimpleNamespace(url="https://docs.example/b", tool_call_id="c2"))
+    address = re.search(r"spill://\S+(?=:)", text).group(0)
+    ok, _, rest = session._do_read_file(SimpleNamespace(path=address, start_line=40, limit=10, arguments={}))
+    assert ok and "the answer is 43" in rest and len(rest) < 15_000
 
 
 def test_read_pdf_confinement_logic():

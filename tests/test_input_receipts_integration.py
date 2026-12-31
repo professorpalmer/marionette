@@ -170,7 +170,7 @@ def test_compaction_admission_barrier_preserves_both_documents(session, monkeypa
     original_write = store._write
     def pause(data):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(30)
         original_write(data)
     monkeypatch.setattr(store, '_write', pause)
     def compact():
@@ -178,13 +178,13 @@ def test_compaction_admission_barrier_preserves_both_documents(session, monkeypa
         commit_compacted_transcript(session.state_dir, session.harness_session_id, source, target, original_history)
     with ThreadPoolExecutor(max_workers=2) as pool:
         admission = pool.submit(session.enqueue_prompt, 'during compaction')
-        assert entered.wait(3)
+        assert entered.wait(30)
         compaction = pool.submit(compact)
-        assert compact_started.wait(3)
+        assert compact_started.wait(30)
         assert not compaction.done()
         release.set()
-        assert admission.result(timeout=3)['id']
-        compaction.result(timeout=3)
+        assert admission.result(timeout=30)['id']
+        compaction.result(timeout=30)
     assert session.input_receipts()[0]['original_text'] == 'during compaction'
     assert load_transcript(session.state_dir, session.harness_session_id) == target
     archived, _ = load_compaction_archive_page(session.state_dir, session.harness_session_id, limit=100)

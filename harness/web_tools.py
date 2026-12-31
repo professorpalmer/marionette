@@ -7,7 +7,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import html.parser
-from typing import Optional
+from typing import Callable, Optional
 
 from harness.url_safety import (
     _strip_zone_id,
@@ -15,6 +15,7 @@ from harness.url_safety import (
     normalize_url_for_request,
     redact_userinfo,
 )
+from harness.api.redaction import redact_key_shapes
 from harness.paths import is_safe_path
 from harness.text_clean import replace_lone_surrogates
 from pmharness.drivers.stoppable_net import (
@@ -309,6 +310,8 @@ class DDGParser(html.parser.HTMLParser):
 
 _LINE_TAGS = (
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li", "dt", "dd", "caption", "option",
+    "section", "article", "header", "footer", "nav", "main", "aside", "address", "blockquote", "pre",
+    "ul", "ol", "dl", "table", "form", "fieldset", "legend", "figure", "figcaption", "details", "summary", "hr",
 )
 _HEAD_TAGS = ("title", "base", "link", "meta", "script", "style", "noscript", "template")
 
@@ -399,9 +402,30 @@ def web_search(query: str, timeout: int = 10) -> str:
         return f"Error searching the web: {redact_userinfo(e)}"
 
 
-def _truncate(text: str, source_url: str) -> str:
+# read_file goes by lines, so a page that is one long line (JSON, minified text)
+# must have line ends in the saved copy. Without them only its start is readable.
+_SAVED_LINE_CHARS = 2000
+_LONG_LINE = re.compile(r"[^\n]{%d}(?=[^\n])" % _SAVED_LINE_CHARS)
+
+
+def _truncate(text: str, save: Optional[Callable[[str], str]] = None) -> str:
+    """The first part of a long page. *save* keeps the whole text and gives its address."""
     if len(text) <= WEB_FETCH_LIMIT:
         return text
+    text, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", text)
+    address = save(text) if save is not None else ""
+    if address:
+        note = f"Lines are split after {_SAVED_LINE_CHARS:,} characters there. " if splits else ""
+        shown = text[:WEB_FETCH_LIMIT]
+        # The cut is inside this line, so it is the first one that is not complete.
+        line = shown.count("\n") + 1
+        return shown + (
+            f"\n\n... [the page has {len(text):,} characters and {text.count(chr(10)) + 1:,} lines; "
+            f"only the first {WEB_FETCH_LIMIT:,} characters are above. The text above does not show what "
+            f"the rest says. {note}The whole page is at {address}: use read_file on it with start_line {line} "
+            f"{'and a limit ' if splits else ''}"
+            "before you conclude that something is not there]"
+        )
     hint = (
         f"\n\n... (truncated to {WEB_FETCH_LIMIT} chars). To read more, fetch a more "
         "specific URL -- e.g. a raw file on raw.githubusercontent.com, or a "
@@ -410,7 +434,31 @@ def _truncate(text: str, source_url: str) -> str:
     return text[:WEB_FETCH_LIMIT] + hint
 
 
-def _fetch_one(url: str, timeout: int) -> str:
+_CHARSET = re.compile(r"charset\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+_DECLARED = re.compile(rb"<(?:meta|\?xml)\b[^>]*?(?:charset|encoding)\s*=\s*[\"']?\s*([\w.:-]+)", re.IGNORECASE)
+
+
+def _page_text(raw: bytes, content_type: str, is_markup: bool) -> str:
+    """The text of a page in the character set that its header, or the page itself, names."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    named = _CHARSET.search(content_type)
+    name = named.group(1) if named else ""
+    if not name and is_markup:
+        declared = _DECLARED.search(raw[:4096])
+        name = declared.group(1).decode("ascii", "replace") if declared else ""
+    # Browsers read Latin-1 as its Windows form, which has more characters.
+    if name.lower() in ("iso-8859-1", "latin-1", "latin1", "us-ascii", "ascii"):
+        name = "windows-1252"
+    try:
+        return raw.decode(name or "utf-8", errors="replace")
+    except (LookupError, ValueError):
+        return raw.decode("utf-8", errors="replace")
+
+
+def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], str]] = None) -> str:
     ok, reason, pinned_ip = is_safe_url_pinned(url)
     if not ok:
         return f"Refused to fetch web page: unsafe URL ({reason})."
@@ -443,28 +491,24 @@ def _fetch_one(url: str, timeout: int) -> str:
             raw_bytes = raw_bytes[:WEB_FETCH_MAX_BYTES]
             truncation_note = f"\n\n... (truncated to {WEB_FETCH_MAX_BYTES} bytes)"
 
-        if "application/json" in content_type:
-            text = raw_bytes.decode("utf-8", errors="replace") + truncation_note
-            return _truncate(text, url)
-
-        # Raw text/markdown (e.g. raw.githubusercontent.com) needs no HTML parse.
+        # JSON and raw text (e.g. raw.githubusercontent.com) need no HTML parse.
         is_markup = "text/html" in content_type or "xml" in content_type
-        text_body = raw_bytes.decode("utf-8", errors="replace") + truncation_note
-        if not is_markup:
-            return _truncate(text_body, url)
+        text = _page_text(raw_bytes, content_type, is_markup)
+        if is_markup:
+            parser = HTMLToTextParser()
+            parser.feed(text)
+            parser.close()
+            text = parser.get_text()
+        # A page can show a real key, and the text goes into the chat and to the disk.
+        return _truncate(redact_key_shapes(text) + truncation_note, save)
 
-        parser = HTMLToTextParser()
-        parser.feed(text_body)
-        parser.close()
-        return _truncate(parser.get_text(), url)
 
-
-def web_fetch(url: str, timeout: int = 12) -> str:
+def web_fetch(url: str, timeout: int = 12, save: Optional[Callable[[str], str]] = None) -> str:
     candidates = github_fetch_candidates(url)
     last_error = None
     for candidate in candidates:
         try:
-            text = _fetch_one(candidate, timeout)
+            text = _fetch_one(candidate, timeout, save)
             if text and text.strip():
                 return text
         except Exception as e:  # try the next candidate (e.g. 404 on main -> master)
@@ -519,17 +563,16 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
             return f"Error: Path is a directory: {path_or_url}"
 
         reader = pypdf.PdfReader(path_or_url)
-        text_parts = []
-        total_chars = -1  # The first page has no newline before it.
+        extracted = None
         for page in reader.pages:
             page_text = page.extract_text() or ""
-            text_parts.append(page_text)
-            total_chars += 1 + len(page_text)
-            if total_chars > 12000:
+            # The limit counts the clean text, and a key can go over the end of a page.
+            extracted = redact_key_shapes(page_text if extracted is None else f"{extracted}\n{page_text}")
+            if len(extracted) > 12000:
                 break
 
-        extracted = "\n".join(text_parts)
-        if total_chars > 12000:
+        extracted = extracted or ""
+        if len(extracted) > 12000:
             extracted = extracted[:12000] + "\n\n... (PDF content truncated to 12000 characters) ..."
         return replace_lone_surrogates(extracted)
     except Exception as e:

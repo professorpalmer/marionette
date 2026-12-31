@@ -184,6 +184,12 @@ class DeferredPilotPlaceholder:
         self._ready.set()
 
 
+def ready_pilot(pilot: Any) -> Any:
+    """The real pilot of a chat that can still load. Never call this with the pilot swap lock
+    held: the build takes that lock to finish."""
+    return pilot.ensure_ready() if is_deferred_placeholder(pilot) else pilot
+
+
 def schedule_deferred_build(
     build_fn: Callable[[], Any],
     *,

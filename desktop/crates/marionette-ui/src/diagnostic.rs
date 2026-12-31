@@ -260,6 +260,7 @@ const ACTION_POSTS: &[&str] = &[
     "/api/sessions/delete",
     "/api/commands/approve",
     "/api/commands/approve-amendment",
+    "/api/commands/allowed/remove",
     "/api/session/queue",
     "/api/session/queue/reorder",
     "/api/schedules/add",

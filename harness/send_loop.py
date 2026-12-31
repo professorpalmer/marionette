@@ -1575,8 +1575,8 @@ class SendLoopMixin:
             _step_iter = range(max_steps)
 
         # Advisory compaction once per user turn (after the new user message is
-        # in history), NOT at the start of every tool-loop step. Mid-turn
-        # history rewrites bust prefix cache for all providers. CONTEXT_OVERFLOW
+        # in history). Inside the tool loop a rewrite busts the prefix cache, so
+        # it waits for the hard limit (compact_inside_turn). CONTEXT_OVERFLOW
         # still force-compacts inside the step loop as a last resort.
         # Tool-result aging runs first, and only on a cold prompt cache.
         if not resume:
@@ -1607,13 +1607,11 @@ class SendLoopMixin:
             yield from self._inject_at_step_start()
             self._steer_pending = False
 
-            from .turn_split import local_turn_split_steps, split_due
+            from .turn_split import compact_inside_turn
 
-            if split_due(step, local_turn_split_steps(self)):
-                yield from yield_timed_phase(
-                    timing, "advisory_compaction",
-                    self._maybe_compact_history(force=True),
-                )
+            yield from yield_timed_phase(
+                timing, "advisory_compaction", compact_inside_turn(self, step),
+            )
 
             # 1. Ask the pilot for its next conversational turn.
             step_emitted_user_prose = False

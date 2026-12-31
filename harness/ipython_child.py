@@ -1,4 +1,5 @@
-"""Child process for the ``run_ipython`` kernel. Stdlib only, no harness imports.
+"""Child process for the ``run_ipython`` kernel. Stdlib only, no harness package
+import (one sibling file is loaded by its path).
 
 The parent starts it with ``python -I <this file>``. Requests and replies are
 JSON lines on private copies of stdin and stdout. Fd 0, 1 and 2 then point at
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -37,8 +39,20 @@ def _split_last_expression(source):
     return tree, ast.Expression(last.value)
 
 
+def _load_sibling(name):
+    """A module of this folder. ``-I`` keeps the folder off the import path."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location("_marionette_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_progress = _load_sibling("progress_frames")
+
+
 def _combine(*parts):
-    return "\n".join(p.rstrip("\n") for p in parts if p)
+    return "\n".join(_progress.collapse_progress(p).rstrip("\n") for p in parts if p)
 
 
 class _Runner:

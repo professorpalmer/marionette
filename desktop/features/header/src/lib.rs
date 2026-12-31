@@ -54,6 +54,8 @@ const fn tracking(size: f32) -> f32 {
 
 /// Session title: `text-ui-12 font-semibold tracking-tight text-txt/90`, `lineHeight: 18px`.
 const TITLE: TextStyle = TextStyle::new(12.0, 600.0).family(SANS).lh(18.0).tracking(-0.3);
+/// A long folder or branch name ends here. A narrow header cuts them sooner.
+const NAME_MAX_W: f32 = 260.0;
 /// Folder name and branch: `text-ui-11`, body line height 1.5.
 const META: TextStyle = TextStyle::new(11.0, 400.0).family(SANS).lh(16.5).tracking(tracking(11.0));
 /// A row of the folder menu: `text-ui-11`.
@@ -177,7 +179,11 @@ fn heading(row: Option<&Value>, ws: Option<&Value>) -> Heading {
         }
         _ => "",
     };
-    Heading { title, project: folder_name(root).to_owned(), branch: branch.to_owned() }
+    // The root of a disk has no name, so it gets no chip.
+    let part = folder_name(root);
+    let disk = matches!(part.as_bytes(), [b'/' | b'\\', ..] | [_, b':']);
+    let project = if disk { "" } else { part };
+    Heading { title, project: project.to_owned(), branch: branch.to_owned() }
 }
 
 /// `projectRepeatsTitle`: the title is the project name (case and outer spaces aside).
@@ -280,14 +286,12 @@ pub fn view<S: ShellHost>(s: &S) -> El {
     {
         let project = Some(heading.project.clone()).filter(|p| !p.is_empty());
         let branch = Some(heading.branch.clone()).filter(|b| !b.is_empty());
-        let cap = slot_cap(&title, project.as_deref(), branch.as_deref());
         if let Some(name) = project {
-            // `-mx-1`: the button is 0.5rem wider than its `max-w-[30%]` slot.
             let label = !project_repeats_title(&heading.title, &name);
-            line = line.child(folder_button(s, name, label).max_w(cap + 2.0 * rem(0.25)));
+            line = line.child(folder_button(s, name, label).max_w(NAME_MAX_W));
         }
         if let Some(branch) = branch {
-            line = line.child(branch_label(branch).max_w(cap));
+            line = line.child(branch_label(branch).max_w(NAME_MAX_W));
         }
     }
     bar = bar.child(line).child(el().key("header-drag-space").grow(1.0).h(1.0));
@@ -579,22 +583,6 @@ fn open_path<S: ShellHost>(s: &mut S, path: String) {
     s.act(Action::Post { path: "/api/workspace/open".into(), body: json!({ "path": path }) });
 }
 
-/// The `max-w-[30%]` of the project slot and the branch. Their flex parent takes the width of its
-/// content (the percentage does not size it), so 30% is of the title, the project slot, the
-/// branch and the two `gap-2`. A short title can then cut the branch ("Marionette work mast...").
-fn slot_cap(title: &str, project: Option<&str>, branch: Option<&str>) -> f32 {
-    let w = |t: &str, f: TextStyle| rune::text::measure(t, &[], f, None).0;
-    let mut total = w(title, TITLE);
-    if let Some(p) = project {
-        // The slot: `px-1` and `-mx-1` cancel, then the name, `gap-0.5` and the chevron.
-        total += rem(0.5) + w(p, META) + rem(0.125) + ICON;
-    }
-    if let Some(b) = branch {
-        total += rem(0.5) + ICON + rem(0.25) + w(b, META);
-    }
-    0.3 * total
-}
-
 /// The branch: `text-faint text-ui-11 inline-flex items-center gap-1`, the git-branch icon and
 /// the branch name. React draws it as a plain `span` with no hover and no press.
 fn branch_label(name: String) -> El {
@@ -751,6 +739,9 @@ mod tests {
         assert_eq!(heading(Some(&row), Some(&ws)), Heading { title: "Fix login".into(), project: "work".into(), branch: "main".into() });
         // No row: no title (the view shows "Marionette"), the project and branch of the workspace.
         assert_eq!(heading(None, Some(&ws)), Heading { title: "".into(), project: "work".into(), branch: "main".into() });
+        for root in ["/", "C:\\", "C:/"] {
+            assert_eq!(heading(None, Some(&json!({"repo": root}))).project, "", "the root of a disk has no name");
+        }
         // An activity headline is "Untitled".
         assert_eq!(heading(Some(&json!({"title": "Thinking", "repo": "/Users/dev/work"})), Some(&ws)).title, "Untitled");
         // Not a git folder: no branch.

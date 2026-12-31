@@ -40,6 +40,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional, Union, cast, get_args
 
+from pmharness.drivers.tool_args import BROKEN_ARGUMENTS_KEY, settle_tool_arguments
+
 _log = logging.getLogger(__name__)
 
 
@@ -629,6 +631,25 @@ def text_of(raw: dict, *names: str) -> str:
     return next((str(raw[name]) for name in names if raw.get(name) not in (None, "")), "")
 
 
+def _first_value(raw: dict, *names: str) -> Any:
+    """The first of *names* that is not empty. A number or a boolean becomes its text: 0 is a value."""
+    for name in names:
+        value = raw.get(name)
+        if isinstance(value, (bool, int, float)):
+            return json.dumps(value)
+        if value:
+            return value
+    return ""
+
+
+_CONTENT_NAMES = ("content", "text", "code", "file_contents", "contents")
+_NEW_TEXT_NAMES = ("new_str", "new_string", "new", "replace", "content", "text")
+
+
+def _has_any(raw: dict, names: tuple) -> bool:
+    return any(raw.get(name) is not None for name in names)
+
+
 def from_wire(
     kind: str,
     raw: Optional[dict] = None,
@@ -710,14 +731,7 @@ def from_wire(
     if kind == "read_archived_chat" and not str(path).strip():
         path = raw.get("chat_id") or arguments.get("chat_id") or ""
 
-    content = (
-        raw.get("content")
-        or raw.get("text")
-        or raw.get("code")
-        or raw.get("file_contents")
-        or raw.get("contents")
-        or ""
-    )
+    content = _first_value(raw, *_CONTENT_NAMES)
     if kind == "run_ipython" and not str(content).strip():
         content = (
             arguments.get("code")
@@ -727,24 +741,24 @@ def from_wire(
         )
     if kind == "store_scratch" and not str(content).strip():
         content = raw.get("value") or arguments.get("value") or ""
-    old_str = (
-        raw.get("old_str")
-        or raw.get("old_string")
-        or raw.get("old")
-        or raw.get("search")
-        or ""
-    )
-    new_str = (
-        raw.get("new_str")
-        or raw.get("new_string")
-        or raw.get("new")
-        or raw.get("replace")
-        or ""
-    )
+    old_str = _first_value(raw, "old_str", "old_string", "old", "search")
+    new_str = _first_value(raw, "new_str", "new_string", "new", "replace")
     # Native edit_file historically fell back to content/text for new_str when
     # the model used those aliases; keep that tolerance only when new_str is empty.
     if not new_str and kind == "edit_file":
-        new_str = raw.get("content") or raw.get("text") or ""
+        new_str = _first_value(raw, "content", "text")
+        # An empty text deletes on purpose. A call with no text at all is a
+        # forgotten argument, and it must not delete anything.
+        if path and old_str and not _has_any(raw, _NEW_TEXT_NAMES):
+            raise PilotError(
+                "edit_file action requires 'new_str'. Nothing was changed. "
+                "To delete old_str, send new_str as an empty string"
+            )
+    if kind == "write_file" and path and not _has_any(raw, _CONTENT_NAMES):
+        raise PilotError(
+            "write_file action requires 'content'. Nothing was written. "
+            "For an empty file, send content as an empty string"
+        )
 
     command = raw.get("command") or raw.get("cmd") or raw.get("shell") or ""
     # Explicit opt-in only — never inferred from timeout/duration/command text.
@@ -3023,6 +3037,20 @@ def strip_inline_tool_calls(content: str) -> str:
     return content.strip()
 
 
+def _argument_names_of(name: str) -> str:
+    """The arguments of a built-in tool, for the message about a wrong call."""
+    name = repair_tool_name(name, None) or name
+    for tool in build_tools_schema(include_search_tools=True):
+        function = tool.get("function") or {}
+        if function.get("name") == name:
+            parameters = function.get("parameters") or {}
+            required = parameters.get("required") or []
+            optional = [key for key in parameters.get("properties") or {} if key not in required]
+            text = f". {name} needs: {', '.join(required)}" if required else ""
+            return text + (f". Optional: {', '.join(optional)}" if optional else "")
+    return ""
+
+
 def parse_tool_calls(
     tool_calls: list,
     allowed_names: Optional[Iterable[str]] = None,
@@ -3041,19 +3069,47 @@ def parse_tool_calls(
         name = raw_name if isinstance(raw_name, str) else ("" if raw_name is None else str(raw_name))
         tc_id = tc.get("id") or ""
         raw_args = func.get("arguments") or {}
-        
+        if isinstance(raw_args, str) and not raw_args.strip():
+            raw_args = {}  # A tool with no arguments.
+
         args_failed = False
         if isinstance(raw_args, str):
             try:
-                args = json.loads(raw_args)
+                args = json.loads(settle_tool_arguments(raw_args) or raw_args)
             except Exception:
                 args = {}
                 args_failed = True
-        elif isinstance(raw_args, dict):
-            args = raw_args
         else:
-            args = {}
-            args_failed = True
+            args = raw_args
+
+        if not isinstance(args, dict):
+            actions.append(InvalidAction(
+                kind=INVALID_ACTION_KIND,
+                tool=name,
+                arguments={},
+                tool_call_id=tc_id,
+                content=(
+                    f"INVALID TOOL CALL '{name}': the arguments must be one JSON object, and this is a "
+                    f"{type(args).__name__}. The tool did not run{_argument_names_of(name)}"
+                ),
+            ).validate())
+            continue
+
+        broken = args.get(BROKEN_ARGUMENTS_KEY)
+        if isinstance(broken, dict):
+            actions.append(InvalidAction(
+                kind=INVALID_ACTION_KIND,
+                tool=name,
+                arguments={},
+                tool_call_id=tc_id,
+                content=(
+                    f"INVALID TOOL CALL '{name}': the arguments are not valid JSON "
+                    f"({broken.get('reason')}, near {str(broken.get('near'))!r}). The tool did not run. "
+                    "Send the same call again as valid JSON: inside a text, write each "
+                    "double quote as \\\" and each backslash as \\\\."
+                ),
+            ).validate())
+            continue
 
         if args_failed:
             actions.append(InvalidAction(
@@ -3088,8 +3144,7 @@ def parse_tool_calls(
             if "is not a visible tool" not in err_text and "tool name is missing" not in err_text:
                 err_text = (
                     f"{err_text.rstrip('.')}. Re-issue the tool call with ALL required "
-                    f"arguments (write_file needs both 'path' and 'content'; "
-                    f"edit_file needs 'path', 'old_str', and 'new_str')."
+                    f"arguments{_argument_names_of(name)}."
                 )
             prefix = "" if err_text.startswith("INVALID TOOL CALL") else f"INVALID TOOL CALL '{name}': "
             actions.append(InvalidAction(

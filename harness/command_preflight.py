@@ -19,6 +19,7 @@ untouched. The functions never raise.
 """
 from __future__ import annotations
 
+import itertools
 import ntpath
 import os
 import posixpath
@@ -34,8 +35,10 @@ _BARE_PYTHONS = frozenset({"python", "python3"})
 _BARE_PYTEST = "pytest"
 _NODE_CLIENTS = frozenset({"npm", "npx", "pnpm", "yarn"})
 _NODE_DIR_FLAGS = frozenset({"--prefix", "--cwd", "--dir", "-C"})
-_SHELL_CONTROL = frozenset({"&&", "||", "|", ";", "&", ">", ">>", "<", "$(", "`"})
+_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# The assignments before the program: ``A=1 B="x y" python ...``.
+_ENV_PREFIX_RE = re.compile(r"""\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+)*""", re.DOTALL)
 _WIN_SUFFIXES = (".exe", ".cmd", ".bat")
 
 # Output shapes that mean "wrong interpreter / wrong cwd", not a product bug.
@@ -101,13 +104,16 @@ def _skip_env_assignments(tokens: List[str]) -> int:
     return idx
 
 
-def _has_shell_control(tokens: List[str]) -> bool:
-    for token in tokens:
-        if token in _SHELL_CONTROL:
-            return True
-        if token.startswith(">") or token.startswith("<"):
-            return True
-    return False
+def _has_shell_control(text: str) -> bool:
+    """True for more than one simple command: a pipe, a list, a redirect to a file, a second line."""
+    def runs(quoted: "re.Match") -> str:
+        # Only double quotes let the shell run a command inside them.
+        word = quoted.group(0)
+        inside = re.sub(r"\\.", "", word, flags=re.DOTALL)
+        return "`" if word[0] == '"' and ("`" in inside or "$(" in inside) else "_"
+
+    bare = re.sub(r"\d?>&\d(?!\S)", "", _QUOTED.sub(runs, text.strip()))
+    return re.search(r"[|;&<>()`\n]", bare) is not None
 
 
 def _join_shell(tokens: List[str]) -> str:
@@ -124,7 +130,7 @@ def venv_python_path(repo: str) -> Optional[str]:
         rel = os.path.join(".venv", "Scripts", "python.exe")
     else:
         rel = os.path.join(".venv", "bin", "python")
-    path = os.path.join(repo, rel)
+    path = os.path.abspath(os.path.join(repo, rel))
     try:
         if os.path.isfile(path):
             return path
@@ -182,7 +188,7 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
     if not tokens:
         return _identity(text, workspace, [])
 
-    if "`" in text or "$(" in text or _has_shell_control(tokens):
+    if _has_shell_control(text):
         return _identity(text, workspace, tokens)
 
     prog_idx = _skip_env_assignments(tokens)
@@ -200,7 +206,13 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
     ):
         if not _same_interpreter(program_token, venv_python, workspace):
             rewritten_tokens = _rewrite_interpreter(tokens, prog_idx, venv_python)
-            rewritten_command = _join_shell(rewritten_tokens)
+            # Only the program changes. The rest stays as written, because the shell
+            # still has to read its globs and variables.
+            before = _ENV_PREFIX_RE.match(text).end()
+            if not re.match(re.escape(program_token) + r"(?!\S)", text[before:]):
+                return _identity(text, workspace, tokens)
+            swap = rewritten_tokens[prog_idx : len(rewritten_tokens) - len(tokens) + prog_idx + 1]
+            rewritten_command = text[:before] + _join_shell(swap) + text[before + len(program_token) :]
             return {
                 "command": rewritten_command,
                 "cwd": workspace,
@@ -214,7 +226,9 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
         return _identity(text, workspace, tokens)
 
     if _is_bare(program_token, _NODE_CLIENTS):
-        if any(token in _NODE_DIR_FLAGS for token in tokens[prog_idx + 1 :]):
+        # Also "--prefix=frontend" and "-Cfrontend". The words after "--" belong to the script.
+        own = itertools.takewhile(lambda token: token != "--", tokens[prog_idx + 1 :])
+        if any(token.split("=", 1)[0] in _NODE_DIR_FLAGS or token.startswith("-C") for token in own):
             return _identity(text, workspace, tokens)
         root_pkg = os.path.join(workspace, "package.json") if workspace else ""
         webapp_pkg = (

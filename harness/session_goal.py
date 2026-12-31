@@ -126,6 +126,8 @@ class SessionGoal:
         self._active_since = now
         self.budget_exceeded = False
         self._reset_progress()
+        # The limits belong to one goal, so a new goal does not get the old ones.
+        self.token_budget = self.output_token_cap = None
         if token_budget is not None:
             try:
                 self.token_budget = int(token_budget)

@@ -444,10 +444,14 @@ pub fn messages_page(session: &str, display: &[Value]) -> Value {
                 if pill_status(row) != "running" && pill_status(row) != "waiting"
                     && (prompt.is_none() || job_ids(row).iter().all(|j| results.contains(j.as_str()))) => {}
             (Some(kind), _) => {
-                let Some(part) = display_part(kind, row, index) else { continue };
+                let Some(mut part) = display_part(kind, row, index) else { continue };
                 // A local reply keeps its own id too, so two in a row stay two messages.
                 let own = row["id"].as_str().filter(|_| row["_local"] == true && kind == "message");
                 let r = reply.get_or_insert_with(|| (own.map_or_else(|| reply_id(session, index), str::to_owned), ts, Vec::new(), Vec::new()));
+                if kind == "command_approval" && r.2.iter().any(|p| p["id"] == part["id"]) {
+                    // The pilot asked for the same command again after a decision.
+                    part["id"] = format!("approval-{}", row["approval_id"].as_str().unwrap_or("")).into();
+                }
                 r.2.push(part);
                 r.3.push(row);
             }

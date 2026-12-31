@@ -779,6 +779,7 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
         s.shell.toast(&text, done_words(&text));
         changed = true;
     }
+    changed |= mono_sync(s);
     for slot in overlay_slots() {
         changed |= guard::run(slot.name, || (slot.sync)(s, tx)).unwrap_or(false);
     }
@@ -1269,6 +1270,7 @@ fn on_hotkey(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
             focus_composer(tx);
         }
         Hotkey::NewSession => s.act(Action::NewSession),
+        Hotkey::Mono => s.mono = if s.mono.is_none() { Some(mn_mono::room::Room::new(marionette_ui::tokens::viewport())) } else { None },
         Hotkey::Zoom(dir) => s.zoom_step(dir),
         Hotkey::Terminal => s.act(Action::Board(BoardOp::Open("terminal".into()))),
         Hotkey::CloseTab => return false,
@@ -1414,6 +1416,9 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     sv::scroller::set_device_scale(cx.env().scale);
     sv::diagram::prepare(s);
     let p: &Pal = &pal(is_dark(cx));
+    if let (Some(room), Link::Ready) = (&s.mono, &s.link) {
+        return mono_view(s, p, cx, room);
+    }
     let chat = match (&s.link, s.shell.active.as_deref()) {
         (Link::Down(e), _) => placeholder(p, "Not connected to the Marionette backend", e).child(retry_button(s)),
         (Link::Connecting, _) => placeholder(p, "Connecting", ""),
@@ -1476,6 +1481,32 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .children(quote_card::view(s, cx))
         .children(sv::overlays(s, p, cx))
         .children(overlay_slots().into_iter().filter(|slot| !IN_FRAME.contains(&slot.name)).filter_map(|slot| slot.draw(s)))
+        .children(settings_slot(s))
+        .children(probe::view(s))
+}
+
+fn talks(s: &Host) -> bool {
+    s.shell.active.as_deref().is_some_and(|id| s.with_transcript(id, |t| !t.messages.is_empty()).unwrap_or(false))
+}
+
+fn mono_sync(s: &mut Host) -> bool {
+    let live = marionette_ui::jobs::live(&s.shell);
+    let starts = live > 0 && std::mem::replace(&mut s.mono_live, live) == 0;
+    s.mono_live = live;
+    let talks = talks(s);
+    mn_mono::sync(s, marionette_ui::tokens::viewport(), talks, starts)
+}
+
+/// Mono: the chat and the message box in the center, and the board cards as floating panels.
+fn mono_view(s: &Host, p: &Pal, cx: &mut Cx<Host>, room: &mn_mono::room::Room) -> El {
+    let talk = s.shell.active.as_deref().filter(|_| talks(s)).and_then(|id| s.with_transcript(id, |t| sv::timeline_area(s, p, id, Some(t), Vec::new(), None)));
+    let panels = panels();
+    let body = |tab: &str| panels.iter().find(|p| p.tab == tab).map(|p| guard::panel::<Host>(p.tab, || (p.view)(s)));
+    frame(None)
+        .child(mn_mono::view::<Host>(room, talk, composer_slot(s, p), &body))
+        .children(quote_card::view(s, cx))
+        .children(sv::overlays(s, p, cx))
+        .children(overlay_slots().into_iter().filter_map(|slot| slot.draw(s)))
         .children(settings_slot(s))
         .children(probe::view(s))
 }
@@ -1779,6 +1810,9 @@ fn on_panic(s: &mut Host, report: &rune::PanicReport, _tx: &mut Tx) {
 /// Adds `details` to `logs/panic.log`.
 fn log_panic(details: &str) {
     use std::io::Write;
+    if cfg!(test) {
+        return; // The tests break panels on purpose, and this is the log of the person.
+    }
     let dir = state_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.log")) {

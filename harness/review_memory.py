@@ -196,6 +196,8 @@ class ReviewMemoryMixin:
             self._resolved_memory_proposals = {}
             resolved = self._resolved_memory_proposals
         prior = resolved.get(proposal_id)
+        if prior and prior.get("dismissed"):
+            return {"ok": False, "error": "proposal was dismissed"}
         if prior:
             return dict(prior)
         prop = self._pending_memory_proposals.pop(proposal_id, None)
@@ -204,11 +206,16 @@ class ReviewMemoryMixin:
         text = (prop.get("text") or "").strip()
         if not text:
             return {"ok": False, "error": "empty proposal"}
-        entry = self._memory.add(
-            text=text,
-            category=(prop.get("category") or "general").strip() or "general",
-            source="agent",
-        )
+        try:
+            entry = self._memory.add(
+                text=text,
+                category=(prop.get("category") or "general").strip() or "general",
+                source="agent",
+            )
+        except Exception:
+            # Nothing is saved, so the card can be accepted again.
+            self._pending_memory_proposals[proposal_id] = prop
+            raise
         result = {
             "ok": True,
             "id": entry.id,
@@ -228,8 +235,11 @@ class ReviewMemoryMixin:
             resolved = self._resolved_memory_proposals
         if proposal_id in self._pending_memory_proposals:
             self._pending_memory_proposals.pop(proposal_id, None)
-            resolved[proposal_id] = {"ok": True}
+            resolved[proposal_id] = {"ok": True, "dismissed": True}
             return {"ok": True}
-        if proposal_id in resolved:
+        prior = resolved.get(proposal_id)
+        if prior and not prior.get("dismissed"):
+            return {"ok": False, "error": "proposal was accepted"}
+        if prior:
             return {"ok": True}
         return {"ok": False, "error": "proposal not found"}

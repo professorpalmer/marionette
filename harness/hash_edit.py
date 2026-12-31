@@ -171,16 +171,20 @@ class HashEditOp:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "HashEditOp":
-        op = (raw.get("op") or raw.get("kind") or "").strip().lower()
+        if not isinstance(raw, dict):
+            raise ValueError("a hash_edit op must be an object")
+        op = str(raw.get("op") or raw.get("kind") or "").strip().lower()
         if op not in ("replace", "insert", "delete"):
             raise ValueError(f"unknown hash_edit op: {op!r}")
-        anchor = (raw.get("anchor") or raw.get("hash") or "").strip()
+        anchor = str(raw.get("anchor") or raw.get("hash") or "").strip()
         start_line = int(raw.get("start_line") or raw.get("line") or 0)
         end_line = int(raw.get("end_line") or raw.get("start_line") or raw.get("line") or 0)
         after_line = int(raw.get("after_line") if raw.get("after_line") is not None else -1)
-        text = raw.get("text")
+        text = next((raw[key] for key in ("text", "new_text", "content") if raw.get(key) is not None), None)
         if text is None:
-            text = raw.get("new_text") or raw.get("content") or ""
+            if op != "delete":
+                raise ValueError(f"hash_edit {op} needs 'text' (use op 'delete' to remove lines)")
+            text = ""
         return cls(
             op=op,  # type: ignore[arg-type]
             anchor=anchor,
@@ -348,8 +352,10 @@ def apply_hash_edits(
     if physical:
         # Insertions after an unterminated line need a separator. Preserve the
         # original final terminator (or its absence), including mixed EOL files.
-        final_eol = re.search(r"(\r\n|\r|\n)\Z", original_text)
-        physical[-1] = (physical[-1][0], final_eol.group() if final_eol else "")
+        # An empty file has no ending to keep, so the one inserted text gives it.
+        final_eol = re.search(r"(\r\n|\r|\n)\Z", body or ops[0].text)
+        ending = final_eol.group() if final_eol else ""
+        physical[-1] = (physical[-1][0], ending if body or not ending else eol)
     new_text = bom + "".join(
         line + ((ending or eol) if i < len(physical) - 1 else ending)
         for i, (line, ending) in enumerate(physical)
