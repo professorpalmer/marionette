@@ -112,7 +112,7 @@ def _has_shell_control(text: str) -> bool:
         inside = re.sub(r"\\.", "", word, flags=re.DOTALL)
         return "`" if word[0] == '"' and ("`" in inside or "$(" in inside) else "_"
 
-    bare = re.sub(r"\d?>&\d", "", _QUOTED.sub(runs, text.strip()))
+    bare = re.sub(r"\d?>&\d(?!\S)", "", _QUOTED.sub(runs, text.strip()))
     return re.search(r"[|;&<>()`\n]", bare) is not None
 
 
@@ -130,7 +130,7 @@ def venv_python_path(repo: str) -> Optional[str]:
         rel = os.path.join(".venv", "Scripts", "python.exe")
     else:
         rel = os.path.join(".venv", "bin", "python")
-    path = os.path.join(repo, rel)
+    path = os.path.abspath(os.path.join(repo, rel))
     try:
         if os.path.isfile(path):
             return path

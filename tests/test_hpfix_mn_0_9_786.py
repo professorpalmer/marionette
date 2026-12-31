@@ -17,6 +17,7 @@ from harness.command_preflight import resolve_command_preflight
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession, strip_turn_context_trailer
 from harness.hash_edit import HashEditOp, apply_hash_edits
+from pmharness.drivers.tool_args import settle_tool_arguments
 from harness.pilot import INVALID_ACTION_KIND, from_wire, parse_tool_calls
 from harness.progress_frames import collapse_progress
 from harness.skill_store import Skill, SkillStore
@@ -46,8 +47,10 @@ def test_the_guard_sees_each_spelling_of_a_forced_push_and_a_piped_download():
 
 
 def test_the_safer_push_is_a_valid_command():
-    assert suggested_amendment("git push -uf origin main") == "git push -u --force-with-lease origin main"
+    assert suggested_amendment("git push -uf origin main") == "git push --force-with-lease -u origin main"
     assert suggested_amendment("git push --force && rm -f x") == "git push --force-with-lease && rm -f x"
+    assert suggested_amendment("git push -qfo ci.skip origin") == "git push --force-with-lease -qo ci.skip origin"
+    assert classify_command("git push -fo ci.skip").danger and suggested_amendment("git push -o f") is None
     assert suggested_amendment("x=$(git push -f)") == "x=$(git push --force-with-lease)"
     assert suggested_amendment("git push -f; git push origin -f x") == "git push --force-with-lease; git push origin --force-with-lease x"
     for command in ("git push --force-if-includes origin main", 'git push -o "note -f" origin', "git push -o -f origin", "git push -qo -f"):
@@ -61,7 +64,7 @@ def test_an_interpreter_change_leaves_the_rest_of_the_command_to_the_shell(tmp_p
         out = resolve_command_preflight(f"{before}python {rest}", str(tmp_path))
         assert out["rewritten"] and out["command"].startswith(before) and out["command"].endswith(" " + rest)
     assert " -m pytest tests/*.py" in resolve_command_preflight("pytest tests/*.py", str(tmp_path))["command"]
-    for command in ("python a.py\necho two", "pytest|tee a", "pytest;ls", "pytest >out", "(pytest)", "pytest $(ls)"):
+    for command in ("python a.py\necho two", "pytest|tee a", "pytest;ls", "pytest >out", "pytest >&2b", "(pytest)", "pytest $(ls)"):
         assert not resolve_command_preflight(command, str(tmp_path))["rewritten"], command
     web = tmp_path / "webapp"
     web.mkdir()
@@ -138,7 +141,7 @@ def test_memory_refine_and_skill_answers(session, tmp_path, monkeypatch):
     assert store.admit(skill.slug, "human-b")["active"]
 
 
-def test_distill_keeps_an_archived_skill(tmp_path):
+def test_distill_keeps_an_archived_skill(tmp_path, monkeypatch):
     from harness import skill_distiller
 
     store = SkillStore(root=str(tmp_path))
@@ -153,6 +156,12 @@ def test_distill_keeps_an_archived_skill(tmp_path):
     result = skill_distiller.distill_session(pilot, "fix foo", findings, store)
     assert "archived" in result.get("reason", ""), result
     assert store.get("fix-foo").body.strip() == "old steps"
+    verdict = SimpleNamespace(complete=lambda *_a, **k: SimpleNamespace(text=json.dumps(
+        {"verdict": "update", "slug": "fix-foo", "merged_body": "2."} if k["system"] == skill_distiller.CLASSIFY_SYSTEM
+        else {**reply, "name": "Fix the foo break"})))
+    monkeypatch.setattr(skill_distiller, "_build_shortlist", lambda _cand, _store: [store.get("fix-foo")])
+    assert skill_distiller.distill_session(verdict, "fix foo", findings, store)["status"] == "skipped"
+    monkeypatch.undo()
     store.save(Skill(name="Fix foo", body="old steps", state="active", source="manual"))
     patch = skill_distiller.distill_session(pilot, "fix foo", findings, store)["slug"]
     assert store.get(patch).body.strip() == "1. new\nsteps"
@@ -206,9 +215,12 @@ def test_arguments_of_a_tool_call():
     assert call("list_dir", "  ").kind == "list_dir"
     assert "write_file needs: path, content" in call("Write File", '{"path": "a"}').content
     assert "one JSON object" in call("list_dir", ["a"]).content and "one JSON object" in call("list_dir", "[1]").content
-    for text in ('{"path": "a"} and more', '{"path": "a"} 1', '{"path": NaN}', '{"path": "a",]', '{"path": "a "b" c"}'):
+    for text in ('{"path": "a"} and more', '{"path": "a"} 1', '{"path": NaN}', '{"path": abc', '{"path": "\\q"}', '{"path": b', '{"path": "a",]', '{"path": "a "b" c"}'):
         assert "not valid JSON" in call("list_dir", text).content, text
-    for text in ('{"path": "a', '{"path": tr', '{"path": -', '{"path": 1.', '{"path": "a\\u00', '{"path": {"a": 1}', '{"path"'):
+    whole = '{"a": "x \\u00e9 \\" y", "b": [true, false, null, -1.5e+30], "c": {"d": "\\\\"}}'
+    for end in range(1, len(whole)):
+        assert settle_tool_arguments(whole[:end]) is None, whole[:end]
+    for text in ('{"path": "a', '{"path": tr', '{"path": -', '{"path": 1.', '{"path": 1.5e+', '{"path": "a\\u00', '{"path": {"a": 1}', '{"path"'):
         broken = call("list_dir", text)
         assert broken.kind == INVALID_ACTION_KIND and "TRUNCATED" in broken.content, text
 

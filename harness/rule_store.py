@@ -148,8 +148,10 @@ class RuleStore:
         if not plain:
             return None
         ctoks, cshort = _words(text)
+        slug = _slug(text)
         for r in self.list():
-            if _plain(r.text) == plain:
+            # A rule with the same slug would take its place, and its state.
+            if _plain(r.text) == plain or r.slug == slug:
                 return r.slug
             stoks, sshort = _words(r.text)
             if cshort - sshort and sshort - cshort:

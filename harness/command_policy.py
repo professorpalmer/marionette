@@ -526,6 +526,7 @@ _PIPE_INTO = (
     r"[^;\n]*(?<!\|)\|(?!\|)&?\s*(?:(?:\S*/)?(?:sudo|env|exec|command|nohup)\s+(?:(?:-|\w+=)\S*\s+)*)*(?:\S*/)?"
 )
 # Short flags of ``git push`` that can stand before another one: ``-uf`` is ``-u -f``.
+# An ``o`` ends them, because its value follows: ``-fo ci.skip``.
 _PUSH_FLAGS = r"[unvqdf46]*"
 
 # Each rule: (category, human reason, compiled regex). Ordered most-severe first.
@@ -584,11 +585,11 @@ _RULES = [
      r"\b(ba|z|k|c|fi|da)?sh\s+-c\s+.*(curl|wget|fetch)\b"),
     ("force-push",
      "history-rewriting git push",
-     _GIT_COMMAND + r"\s+push\b[^\n]*(?:--force(?![-\w])|\s-" + _PUSH_FLAGS + r"f" + _PUSH_FLAGS + r"(?![-\w]))"),
+     _GIT_COMMAND + r"\s+push\b[^\n]*(?:--force(?![-\w])|\s-" + _PUSH_FLAGS + r"f" + _PUSH_FLAGS + r"(?:o|(?![-\w])))"),
     ("force-push",
      "git push that overwrites or deletes remote branches",
      _GIT_COMMAND + r"\s+push\b[^\n;|&]*\s(?:--mirror\b|--prune\b|--delete\b|-" + _PUSH_FLAGS + r"d" + _PUSH_FLAGS
-     + r"(?![-\w])|\+[\w./]|:[\w./])"),
+     + r"(?:o|(?![-\w]))|\+[\w./]|:[\w./])"),
     ("privilege-escalation",
      "privilege escalation",
      r"\bsudo\b|\bsu\s+-|\bdoas\b"),
@@ -671,7 +672,9 @@ def guard_destructive_command(command: str) -> CommandVerdict:
 # One push up to the end of its command, so the flags of the next command stay.
 _GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b", re.IGNORECASE)
 _PUSH_WORD = re.compile(r"""\s+|(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s;|&()`"'\\])+|.""", re.DOTALL)
-_SHORT_FORCE = re.compile(r"-([unvqd46]*)f([unvqdf46]*)")
+# The flags of one word, then the push option that can end them.
+_PUSH_SHORT = re.compile("-(" + _PUSH_FLAGS + ")(o.*)?", re.DOTALL)
+_PUSH_VALUE_FLAGS = ("--push-option", "--receive-pack", "--exec", "--repo")
 
 
 def _push_with_lease(cmd: str, start: int) -> tuple:
@@ -685,19 +688,18 @@ def _push_with_lease(cmd: str, start: int) -> tuple:
         if word in tuple(";|&()`") or word.isspace() and "\n" in word:
             break
         at += len(word)
-        short = _SHORT_FORCE.fullmatch(word)
+        short = _PUSH_SHORT.fullmatch(word)
         if word.isspace():
             pass
         elif is_value:
             is_value = False
-        elif word == "--force":
-            word = "--force-with-lease"
-        elif short:
-            others = short.group(1) + short.group(2).replace("f", "")
-            word = f"-{others} --force-with-lease" if others else "--force-with-lease"
         else:
-            is_value = word in ("--push-option", "--receive-pack", "--exec", "--repo") or bool(
-                re.fullmatch(r"-[unvqdf46]*o", word))
+            is_value = word in _PUSH_VALUE_FLAGS or bool(short and short.group(2) == "o")
+            if word == "--force":
+                word = "--force-with-lease"
+            elif short and "f" in short.group(1):
+                rest = short.group(1).replace("f", "") + (short.group(2) or "")
+                word = "--force-with-lease" + (f" -{rest}" if rest else "")
         out.append(word)
     return "".join(out), at
 

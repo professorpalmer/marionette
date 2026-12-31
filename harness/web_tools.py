@@ -15,6 +15,7 @@ from harness.url_safety import (
     normalize_url_for_request,
     redact_userinfo,
 )
+from harness.api.redaction import redact_key_shapes
 from harness.paths import is_safe_path
 from harness.text_clean import replace_lone_surrogates
 from pmharness.drivers.stoppable_net import (
@@ -407,16 +408,11 @@ _SAVED_LINE_CHARS = 2000
 _LONG_LINE = re.compile(r"[^\n]{%d}(?=[^\n])" % _SAVED_LINE_CHARS)
 
 
-def _truncate(text: str, source_url: str, save: Optional[Callable[[str], str]] = None) -> str:
+def _truncate(text: str, save: Optional[Callable[[str], str]] = None) -> str:
     """The first part of a long page. *save* keeps the whole text and gives its address."""
     if len(text) <= WEB_FETCH_LIMIT:
         return text
-    from harness.api.redaction import redact_key_shapes
-
-    # The text above the cut is the start of the saved copy, so the line number is right for both.
-    text, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", redact_key_shapes(text))
-    if len(text) <= WEB_FETCH_LIMIT:
-        return text
+    text, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", text)
     address = save(text) if save is not None else ""
     if address:
         note = f"Lines are split after {_SAVED_LINE_CHARS:,} characters there. " if splits else ""
@@ -497,14 +493,14 @@ def _fetch_one(url: str, timeout: int, save: Optional[Callable[[str], str]] = No
 
         # JSON and raw text (e.g. raw.githubusercontent.com) need no HTML parse.
         is_markup = "text/html" in content_type or "xml" in content_type
-        text_body = _page_text(raw_bytes, content_type, is_markup) + truncation_note
-        if not is_markup:
-            return _truncate(text_body, url, save)
-
-        parser = HTMLToTextParser()
-        parser.feed(text_body)
-        parser.close()
-        return _truncate(parser.get_text(), url, save)
+        text = _page_text(raw_bytes, content_type, is_markup)
+        if is_markup:
+            parser = HTMLToTextParser()
+            parser.feed(text)
+            parser.close()
+            text = parser.get_text()
+        # A page can show a real key, and the text goes into the chat and to the disk.
+        return _truncate(redact_key_shapes(text) + truncation_note, save)
 
 
 def web_fetch(url: str, timeout: int = 12, save: Optional[Callable[[str], str]] = None) -> str:

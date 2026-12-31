@@ -179,25 +179,24 @@ def _classify_candidate(pilot, cand: Candidate, shortlist: List[Skill]) -> dict:
         
     if verdict in ("duplicate", "update"):
         slug = parsed.get("slug")
-        if not slug or slug not in shortlist_slugs:
+        if not isinstance(slug, str) or slug not in shortlist_slugs:
             return {"verdict": "new", "slug": ""}
             
     return parsed
 
 
 def _first_object(text: str) -> Optional[dict]:
-    """The first JSON object with content in the reply of a model. Raw line breaks in a string are allowed."""
-    decoder = json.JSONDecoder(strict=False)
-    start = text.find("{")
-    while start != -1:
-        try:
-            found, end = decoder.raw_decode(text, start)
-            if found:
-                return found
-        except (ValueError, RecursionError):
-            end = start + 1
-        start = text.find("{", end)
-    return None
+    """The first JSON object in the reply of a model, None when it is broken.
+
+    Raw line breaks in a string are allowed.
+    """
+    start = re.search(r'\{\s*"', text)
+    if not start:
+        return None
+    try:
+        return json.JSONDecoder(strict=False).raw_decode(text, start.start())[0]
+    except (ValueError, RecursionError):
+        return None
 
 
 def _parse_envelope(text: str) -> Optional[Candidate]:
@@ -270,19 +269,21 @@ def distill_session(pilot, objective: str, findings: List[dict],
     if not cand.evidence:
         return {"status": "skipped", "reason": "evidence not grounded in findings"}
 
+    def _propose_change(target: Skill, name: str, description: str, body: str, status: str) -> dict:
+        if target.state == "archived":
+            # The user put it away.
+            return {"status": "skipped", "reason": "a skill with this name is archived", "slug": target.slug}
+        if target.body.strip() == body.strip():
+            return {"status": "duplicate", "slug": target.slug}
+        patch = store.propose_update(slug=target.slug, new_body=body, new_name=name, new_description=description,
+                                     source=source, cue=cand.cue, evidence=list(cand.evidence), **_provenance_fields())
+        return {"status": status, "slug": patch.slug, "name": patch.name, "supersedes": target.slug}
+
     def _propose_new() -> dict:
         same_name = store.get(Skill(name=cand.name).slug)
-        if same_name is not None and same_name.state == "active":
-            # A new file would take the place of the skill that the user approved.
-            if same_name.body.strip() == cand.body.strip():
-                return {"status": "duplicate", "slug": same_name.slug}
-            patch = store.propose_update(slug=same_name.slug, new_body=cand.body, new_name=cand.name,
-                                         new_description=cand.description, source=source, cue=cand.cue,
-                                         evidence=list(cand.evidence), **_provenance_fields())
-            return {"status": "proposed", "slug": patch.slug, "name": patch.name}
-        if same_name is not None and same_name.state == "archived":
-            # The user put it away, and a save under its name would delete it.
-            return {"status": "skipped", "reason": "a skill with this name is archived", "slug": same_name.slug}
+        if same_name is not None and same_name.state != "pending":
+            # A new file would take the place of the skill that the user approved or put away.
+            return _propose_change(same_name, cand.name, cand.description, cand.body, "proposed")
         skill = Skill(name=cand.name, description=cand.description, body=cand.body,
                       state="pending", source=source, cue=cand.cue,
                       evidence=list(cand.evidence), **_provenance_fields())
@@ -294,63 +295,18 @@ def distill_session(pilot, objective: str, findings: List[dict],
         return _propose_new()
 
     classification = _classify_candidate(pilot, cand, shortlist)
-    verdict = classification.get("verdict", "new")
 
-    if verdict == "duplicate":
-        slug = classification.get("slug")
-        if not isinstance(slug, str):
-            slug = ""
-        return {"status": "duplicate", "slug": slug}
+    def said(key: str) -> str:
+        value = classification.get(key)
+        return value.strip() if isinstance(value, str) else ""
 
-    elif verdict == "update":
-        slug = classification.get("slug")
-        if not isinstance(slug, str):
-            slug = ""
-        slug = slug.strip()
-
-        merged_body = classification.get("merged_body")
-        if not isinstance(merged_body, str):
-            merged_body = ""
-        merged_body = merged_body.strip()
-        if not merged_body:
-            merged_body = cand.body
-
-        merged_name = classification.get("merged_name")
-        if not isinstance(merged_name, str):
-            merged_name = ""
-        merged_name = merged_name.strip() or cand.name
-
-        merged_desc = classification.get("merged_description")
-        if not isinstance(merged_desc, str):
-            merged_desc = ""
-        merged_desc = merged_desc.strip() or cand.description
-
-        existing = store.get(slug) if slug else None
-        if existing:
-            if merged_body != existing.body:
-                patch_skill = store.propose_update(
-                    slug=slug,
-                    new_body=merged_body,
-                    new_name=merged_name,
-                    new_description=merged_desc,
-                    source=source,
-                    cue=cand.cue,
-                    evidence=cand.evidence,
-                    **_provenance_fields(),
-                )
-                return {
-                    "status": "patch_proposed",
-                    "slug": patch_skill.slug,
-                    "supersedes": slug,
-                    "name": patch_skill.name
-                }
-            else:
-                return {"status": "duplicate", "slug": slug}
-        else:
-            return _propose_new()
-
-    else:
+    if classification.get("verdict") == "duplicate":
+        return {"status": "duplicate", "slug": said("slug")}
+    target = store.get(said("slug")) if classification.get("verdict") == "update" and said("slug") else None
+    if target is None:
         return _propose_new()
+    return _propose_change(target, said("merged_name") or cand.name, said("merged_description") or cand.description,
+                           said("merged_body") or cand.body, "patch_proposed")
 
 
 # ---- Rules distillation -----------------------------------------------------
