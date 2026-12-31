@@ -178,9 +178,11 @@ class HashEditOp:
         start_line = int(raw.get("start_line") or raw.get("line") or 0)
         end_line = int(raw.get("end_line") or raw.get("start_line") or raw.get("line") or 0)
         after_line = int(raw.get("after_line") if raw.get("after_line") is not None else -1)
-        text = raw.get("text")
+        text = next((raw[key] for key in ("text", "new_text", "content") if raw.get(key) is not None), None)
         if text is None:
-            text = raw.get("new_text") or raw.get("content") or ""
+            if op != "delete":
+                raise ValueError(f"hash_edit {op} needs 'text' (use op 'delete' to remove lines)")
+            text = ""
         return cls(
             op=op,  # type: ignore[arg-type]
             anchor=anchor,

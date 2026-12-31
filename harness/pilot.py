@@ -40,6 +40,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional, Union, cast, get_args
 
+from pmharness.drivers.tool_args import BROKEN_ARGUMENTS_KEY, settle_tool_arguments
+
 _log = logging.getLogger(__name__)
 
 
@@ -629,6 +631,14 @@ def text_of(raw: dict, *names: str) -> str:
     return next((str(raw[name]) for name in names if raw.get(name) not in (None, "")), "")
 
 
+_CONTENT_NAMES = ("content", "text", "code", "file_contents", "contents")
+_NEW_TEXT_NAMES = ("new_str", "new_string", "new", "replace", "content", "text")
+
+
+def _has_any(raw: dict, names: tuple) -> bool:
+    return any(raw.get(name) is not None for name in names)
+
+
 def from_wire(
     kind: str,
     raw: Optional[dict] = None,
@@ -745,6 +755,18 @@ def from_wire(
     # the model used those aliases; keep that tolerance only when new_str is empty.
     if not new_str and kind == "edit_file":
         new_str = raw.get("content") or raw.get("text") or ""
+        # An empty text deletes on purpose. A call with no text at all is a
+        # forgotten argument, and it must not delete anything.
+        if path and old_str and not _has_any(raw, _NEW_TEXT_NAMES):
+            raise PilotError(
+                "edit_file action requires 'new_str'. Nothing was changed. "
+                "To delete old_str, send new_str as an empty string"
+            )
+    if kind == "write_file" and path and not _has_any(raw, _CONTENT_NAMES):
+        raise PilotError(
+            "write_file action requires 'content'. Nothing was written. "
+            "For an empty file, send content as an empty string"
+        )
 
     command = raw.get("command") or raw.get("cmd") or raw.get("shell") or ""
     # Explicit opt-in only — never inferred from timeout/duration/command text.
@@ -3023,6 +3045,19 @@ def strip_inline_tool_calls(content: str) -> str:
     return content.strip()
 
 
+def _argument_names_of(name: str) -> str:
+    """The arguments of a built-in tool, for the message about a wrong call."""
+    for tool in build_tools_schema():
+        function = tool.get("function") or {}
+        if function.get("name") == name:
+            parameters = function.get("parameters") or {}
+            required = parameters.get("required") or []
+            optional = [key for key in parameters.get("properties") or {} if key not in required]
+            text = f". {name} needs: {', '.join(required)}" if required else ""
+            return text + (f". Optional: {', '.join(optional)}" if optional else "")
+    return ""
+
+
 def parse_tool_calls(
     tool_calls: list,
     allowed_names: Optional[Iterable[str]] = None,
@@ -3045,7 +3080,7 @@ def parse_tool_calls(
         args_failed = False
         if isinstance(raw_args, str):
             try:
-                args = json.loads(raw_args)
+                args = json.loads(settle_tool_arguments(raw_args) or raw_args)
             except Exception:
                 args = {}
                 args_failed = True
@@ -3054,6 +3089,22 @@ def parse_tool_calls(
         else:
             args = {}
             args_failed = True
+
+        broken = args.get(BROKEN_ARGUMENTS_KEY) if isinstance(args, dict) else None
+        if isinstance(broken, dict):
+            actions.append(InvalidAction(
+                kind=INVALID_ACTION_KIND,
+                tool=name,
+                arguments={},
+                tool_call_id=tc_id,
+                content=(
+                    f"INVALID TOOL CALL '{name}': the arguments are not valid JSON "
+                    f"({broken.get('reason')}, near {str(broken.get('near'))!r}). The tool did not run. "
+                    "Send the same call again as valid JSON: inside a text, write each "
+                    "double quote as \\\" and each backslash as \\\\."
+                ),
+            ).validate())
+            continue
 
         if args_failed:
             actions.append(InvalidAction(
@@ -3088,8 +3139,7 @@ def parse_tool_calls(
             if "is not a visible tool" not in err_text and "tool name is missing" not in err_text:
                 err_text = (
                     f"{err_text.rstrip('.')}. Re-issue the tool call with ALL required "
-                    f"arguments (write_file needs both 'path' and 'content'; "
-                    f"edit_file needs 'path', 'old_str', and 'new_str')."
+                    f"arguments{_argument_names_of(name)}."
                 )
             prefix = "" if err_text.startswith("INVALID TOOL CALL") else f"INVALID TOOL CALL '{name}': "
             actions.append(InvalidAction(

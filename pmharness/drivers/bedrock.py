@@ -31,6 +31,7 @@ from .base import DriverResponse, SYSTEM_PROMPT, scrub_secrets
 from .retry import with_retry
 from pmharness.reasoning import extract_reasoning, strip_think_blocks
 from .metering import metered
+from .tool_args import settle_tool_arguments
 
 
 def _crc32(data: bytes) -> int:
@@ -791,10 +792,7 @@ class BedrockDriver:
         for idx in sorted(tool_blocks.keys()):
             tb = tool_blocks[idx]
             args = tb["args"] or "{}"
-            try:
-                json.loads(args)
-            except Exception:
-                pass
+            args = settle_tool_arguments(args) or args
             tool_calls.append({
                 "id": tb["id"],
                 "type": "function",

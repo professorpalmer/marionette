@@ -63,3 +63,11 @@ def test_multi_hunk_apply(tmp_path):
     assert result.ok
     assert result.applied_ops == 3
     assert fpath.read_text(encoding="utf-8") == "one\nTWO\nthree\nthree-and-a-half\n"
+
+
+def test_a_replace_with_no_text_is_refused_and_an_empty_text_is_accepted():
+    op = {"op": "replace", "anchor": "abc", "start_line": 1, "end_line": 1}
+    with pytest.raises(ValueError, match="needs 'text'"):
+        HashEditOp.from_dict(op)
+    assert HashEditOp.from_dict(dict(op, text="")).text == ""
+    assert HashEditOp.from_dict(dict(op, op="delete")).text == ""
