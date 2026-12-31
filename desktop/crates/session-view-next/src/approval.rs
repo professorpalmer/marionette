@@ -17,6 +17,8 @@ pub enum ApprovalStatus {
     Pending,
     Approving,
     Approved,
+    /// Approved for each later run in this project.
+    Always,
     Rejected,
     Error,
 }
@@ -27,6 +29,7 @@ impl ApprovalStatus {
         match s {
             "approving" => Self::Approving,
             "approved" => Self::Approved,
+            "always" => Self::Always,
             "rejected" => Self::Rejected,
             "error" => Self::Error,
             _ => Self::Pending,
@@ -38,6 +41,7 @@ impl ApprovalStatus {
             Self::Pending => "pending",
             Self::Approving => "approving",
             Self::Approved => "approved",
+            Self::Always => "always",
             Self::Rejected => "rejected",
             Self::Error => "error",
         }
@@ -48,6 +52,7 @@ impl ApprovalStatus {
         match self {
             Self::Approving => "Applying decision\u{2026}",
             Self::Approved => "Approved once \u{2014} not run yet; retry queued.",
+            Self::Always => "Always allowed in this project. You can remove it in Settings, Safety.",
             Self::Rejected => "Rejected \u{2014} command was not run.",
             Self::Error => "Decision failed \u{2014} command remains blocked.",
             Self::Pending => "",
@@ -58,7 +63,10 @@ impl ApprovalStatus {
 /// A decision of the operator (`onCommandApproval(it, true | "amendment" | false)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// One run.
     Approve,
+    /// Each run in this project, until the operator removes it in Settings.
+    Always,
     Amendment,
     Reject,
 }
@@ -92,7 +100,10 @@ impl ApprovalCard {
             reason: field("reason"),
             matched: field("matched"),
             amendment: field("suggested_amendment"),
-            status: ApprovalStatus::parse(row["status"].as_str().unwrap_or("")),
+            status: match ApprovalStatus::parse(row["status"].as_str().unwrap_or("")) {
+                ApprovalStatus::Approved if row["always"] == true => ApprovalStatus::Always,
+                status => status,
+            },
             error: field("error"),
             refresh_required: row["approval_id"].as_str().is_none_or(str::is_empty),
         }
@@ -324,7 +335,9 @@ pub fn card<S: TimelineHost>(session: &str, stored: &serde_json::Value, c: &Appr
             .mt(mn_rem(0.5))
             .gap(mn_rem(0.5))
             .center_y()
+            .flex_wrap()
             .child(button::<S>("approval-approve", "Approve once and retry", PANEL, TXT, 500.0, at, Decision::Approve))
+            .child(button::<S>("approval-always", "Always allow in this project", PANEL, TXT, 500.0, at, Decision::Always))
             .children((!c.amendment.is_empty()).then(|| button::<S>("approval-amend", "Approve suggested amendment", PANEL, TXT, 500.0, at, Decision::Amendment)))
             .child(button::<S>("approval-reject", "Reject", PANEL2_60, MUTED, 400.0, at, Decision::Reject))
     } else {
@@ -404,6 +417,8 @@ mod tests {
     fn statuses_follow_react() {
         assert_eq!(ApprovalStatus::parse("weird"), ApprovalStatus::Pending);
         assert_eq!(ApprovalStatus::parse("approved").copy(), "Approved once \u{2014} not run yet; retry queued.");
+        let stored = serde_json::json!({"approval_id": "ap1", "status": "approved", "always": true});
+        assert_eq!(ApprovalCard::from_row(&stored).status, ApprovalStatus::Always, "a reload keeps the kind of approval");
         let mut c = ApprovalCard {
             approval_id: "ap1".into(),
             command: "x".into(),

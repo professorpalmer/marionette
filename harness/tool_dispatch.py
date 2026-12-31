@@ -2959,33 +2959,39 @@ class ToolDispatchMixin:
             timeout_s_ceiling,
         )
 
+        from .command_preflight import (
+            classify_env_prerequisite_failure,
+            resolve_command_preflight,
+            unbounded_scan_reason,
+        )
+
+        # Before the approval gate: a refused scan must not use up an approval.
+        scan = unbounded_scan_reason(act.command or "")
+        if scan:
+            message = (
+                f"NOT RUN: unbounded scan ({scan}). That walks every project, "
+                f"cache and library on the machine and mostly returns hits from "
+                f"other repos. Scope it to the workspace ({self.config.repo}) or a "
+                f"specific directory, add a depth bound (find -maxdepth, rg "
+                f"--max-depth), or use search_files."
+            )
+            return False, "error", {
+                "output": message,
+                "exit_code": -1,
+                "status": "error",
+                "cwd": self.config.repo,
+                "hint": message,
+            }
+
+        approval = ""
         if getattr(self, "_auto_mode", False) and getattr(self, "_auto_command_guard", None):
             verdict = guard_destructive_command(act.command or "")
             cmd_hash = hashlib.sha256((act.command or "").encode()).hexdigest()
-            approved_set = getattr(self, "_approved_commands", set())
-            consume_approval = getattr(self, "consume_command_approval", None)
+            from .command_allowlist import take_approval
+
             if verdict.danger:
-                from .command_allowlist import allowlist_contains
-                allowlisted = allowlist_contains(
-                    act.command or "",
-                    state_dir=getattr(self, "state_dir", None),
-                    workspace_root=str(self.config.repo or ""),
-                    command_hash=cmd_hash,
-                )
-                if consume_approval is not None:
-                    consumed = bool(consume_approval(cmd_hash))
-                elif cmd_hash in approved_set:
-                    # Fallback one-shot when consume_command_approval is absent.
-                    approved_set.discard(cmd_hash)
-                    consumed = True
-                else:
-                    consumed = False
-                # Allowlist remembers across sessions; one-shot still consumes so
-                # a fresh same-hash re-approval is required without an allowlist hit.
-                approved_for_retry = allowlisted or consumed
-            else:
-                approved_for_retry = True
-            if verdict.danger and not approved_for_retry:
+                approval = take_approval(self, act.command or "", cmd_hash)
+            if verdict.danger and not approval:
                 block_msg = (
                     f"BLOCKED in full-auto: command matches '{verdict.category}' "
                     f"({verdict.reason}; matched: {verdict.matched}). Autonomous "
@@ -3005,32 +3011,6 @@ class ToolDispatchMixin:
                 # Recovery metadata only -- the command is neither run nor saved.
                 blocked.update(blocked_command_recovery(act.command or "", cmd_hash))
                 return False, "blocked", blocked
-            # One-shot is already enforced by consume_command_approval above.
-            # Do not unlocked-discard again: a fresh same-hash re-approval raced
-            # in after consume must survive for its own retry.
-
-        from .command_preflight import (
-            classify_env_prerequisite_failure,
-            resolve_command_preflight,
-            unbounded_scan_reason,
-        )
-
-        scan = unbounded_scan_reason(act.command or "")
-        if scan:
-            message = (
-                f"NOT RUN: unbounded scan ({scan}). That walks every project, "
-                f"cache and library on the machine and mostly returns hits from "
-                f"other repos. Scope it to the workspace ({self.config.repo}) or a "
-                f"specific directory, add a depth bound (find -maxdepth, rg "
-                f"--max-depth), or use search_files."
-            )
-            return False, "error", {
-                "output": message,
-                "exit_code": -1,
-                "status": "error",
-                "cwd": self.config.repo,
-                "hint": message,
-            }
 
         from . import task_container
 
@@ -3051,20 +3031,12 @@ class ToolDispatchMixin:
             rec = recheck_rewritten_input(original_command, effective_command)
             if not rec.allowed:
                 rewritten_hash = hashlib.sha256(effective_command.encode("utf-8")).hexdigest()
-                consume_approval = getattr(self, "consume_command_approval", None)
-                from .command_allowlist import allowlist_contains
+                from .command_allowlist import take_approval
 
-                approved_rewrite = False
-                if consume_approval is not None:
-                    approved_rewrite = bool(consume_approval(rewritten_hash))
-                if not approved_rewrite:
-                    approved_rewrite = allowlist_contains(
-                        effective_command,
-                        state_dir=getattr(self, "state_dir", None),
-                        workspace_root=str(self.config.repo or ""),
-                        command_hash=rewritten_hash,
-                    )
-                if not approved_rewrite:
+                if not take_approval(self, effective_command, rewritten_hash):
+                    if approval == "once":
+                        # The command did not run. The retry needs this approval too.
+                        self.return_command_approval(cmd_hash)
                     from .command_hints import blocked_command_recovery
                     from .command_policy import classify_command
 

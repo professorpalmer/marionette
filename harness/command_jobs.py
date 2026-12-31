@@ -613,18 +613,9 @@ def _run_registered_command_job(
 
             verdict = guard_destructive_command(command)
             cmd_hash = hashlib.sha256(command.encode("utf-8")).hexdigest()
-            approved = False
-            consume = getattr(session, "consume_command_approval", None)
-            if verdict.danger:
-                if callable(consume):
-                    approved = bool(consume(cmd_hash))
-                else:
-                    approved_set = getattr(session, "_approved_commands", set())
-                    if cmd_hash in approved_set:
-                        approved_set.discard(cmd_hash)
-                        approved = True
-            else:
-                approved = True
+            from harness.command_allowlist import take_approval
+
+            approved = not verdict.danger or take_approval(session, command, cmd_hash)
             if verdict.danger and not approved:
                 finish = getattr(session, "_finish_command_job", None)
                 if callable(finish):

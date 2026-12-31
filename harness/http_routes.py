@@ -192,6 +192,9 @@ def build_post_json_routes(svc: Any) -> dict[str, PostHandler]:
         "/api/commands/reject": post_json(
             _command_approval_api.post_command_rejection,
             services=svc.command_approval_services),
+        "/api/commands/allowed/remove": post_json(
+            _command_approval_api.post_allowed_command_remove,
+            services=svc.command_approval_services),
         "/api/commands/approve-amendment": post_json(
             _command_approval_api.post_command_approval_amendment,
             services=svc.command_approval_services),
@@ -560,6 +563,7 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
     from .api import auth as _auth_api
     from .api import checkpoints as _ckpt_api
     from .api import codegraph as _cg_api
+    from .api import command_approvals as _command_approval_api
     from .api import commands as _cmd_api
     from .api import economics as _econ_api
     from .api import browser as _browser_api
@@ -812,6 +816,9 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
         "/api/jobs/operations/v1": get_json(
             worker_operation_handler("get_worker_operations"), services=lambda: svc.metadata_view(),
             pass_qs=True, keep_blank_values=True),
+        "/api/commands/allowed": get_json(
+            _command_approval_api.get_allowed_commands,
+            services=svc.command_approval_services),
         "/api/jobs/metadata": get_json(
             metadata_handler("get_job_metadata"), services=lambda: svc.metadata_view(),
             pass_qs=True, keep_blank_values=True),

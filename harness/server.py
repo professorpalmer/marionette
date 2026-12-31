@@ -1998,7 +1998,8 @@ def _seal_services():
 def _command_approval_services():
     """Build command approval services from the session runner registry."""
     from .api.command_approvals import CommandApprovalServices
-    return CommandApprovalServices(get_runners=lambda: _runners)
+    return CommandApprovalServices(
+        get_runners=lambda: _runners, get_state_dir=lambda: _cfg.state_dir)
 
 
 def _hooks_services():
