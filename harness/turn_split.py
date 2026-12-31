@@ -51,6 +51,9 @@ def over_trigger(session) -> bool:
         limit = compaction_trigger_tokens(
             int(session.active_context_limit()), getattr(session.pilot, "max_tokens", None))
         if tokens < limit:
+            if tokens * _RETRY_GROWTH < limit:
+                # The last compaction helped, so the next one is due at the limit again.
+                session._turn_compaction_tried_at = 0
             return False
         tried_at = getattr(session, "_turn_compaction_tried_at", 0)
         if tried_at and tokens < tried_at * _RETRY_GROWTH and tokens >= tried_at:

@@ -11,17 +11,28 @@ import re
 # A shorter run stays as it is: it costs nothing, and it can be real text.
 MIN_RUN = 4
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-# What a bar, a counter or a spinner has and a line of data usually does not:
-# a percent sign, "3/9", "--:--", a byte rate, a drawn bar, a braille or an ASCII spinner.
+# What a bar or a spinner has and a line of data usually does not: a percent
+# sign, "--:--", a byte rate, a drawn bar, a braille or an ASCII spinner.
 _MARK = re.compile(
-    r"%|\d\s?/\s?\d|--:|\d\s?[kKMGT]?i?B(?:/s)?\b|\[[#=>.\s-]{3,}\]|"
+    r"%|--:|\d\s?[kKMGT]?i?B/s\b|\[[#=>.\s-]{3,}\]|"
     r"[\u2500-\u259f\u2800-\u28ff]|(?:^|\s)[|/\\-]\s*$"
 )
+# A counter such as "3/9" or "1.2MB/8.0MB". Its total stays the same in each
+# state; the numbers of a table do not. A date ("2026/01/05") is no counter.
+_COUNTER = re.compile(
+    r"(?<![\d/.])\d[\d.,]*\s?(?:[kKMGT]?i?B)?\s?/\s?(\d[\d.,]*)(?!\s?/)(?![\d.,])")
 
 
-def _shape(state: str) -> str:
-    """The letters of a state: a bar changes its numbers and marks, not its words."""
-    return "".join(c for c in _ANSI.sub("", state) if c.isalpha())
+def _shape(state: str):
+    """The letters and the total of a state, or None for text that is no progress.
+
+    A bar changes its numbers and marks, not its words and not its total.
+    """
+    plain = _ANSI.sub("", state)
+    counter = _COUNTER.search(plain)
+    if counter is None and not _MARK.search(state):
+        return None
+    return "".join(c for c in plain if c.isalpha()), counter and counter.group(1)
 
 
 def collapse_progress(text: str) -> str:
@@ -53,7 +64,7 @@ def _collapse_line(line: str) -> str:
     for state in line.split("\r"):
         if not _ANSI.sub("", state).strip():
             continue
-        new = _shape(state) if _MARK.search(state) else None
+        new = _shape(state)
         if new is None or new != shape:
             close()
             run = []

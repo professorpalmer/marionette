@@ -42,6 +42,10 @@ def test_text_that_is_no_progress_line_stays():
     # A file with old Mac line ends, also when it holds only numbers.
     assert collapse_progress("a = 1\rb = 2\rc = 3\rd = 4\re = 5") == "a = 1\nb = 2\nc = 3\nd = 4\ne = 5"
     assert collapse_progress("1,2\r3,4\r5,6\r7,8\r9,10") == "1,2\n3,4\n5,6\n7,8\n9,10"
+    # Dates, sizes and fractions of a table are no counter.
+    for rows in (["2026/01/0%d,5" % i for i in range(1, 6)], ["5 MB", "6 MB", "7 MB", "8 MB"], ["1/2", "3/4", "5/6", "7/8"]):
+        assert collapse_progress("\r".join(rows)).splitlines() == rows
+    assert len(collapse_progress("\r".join("%d.0MB/12.0MB" % i for i in range(1, 13))).splitlines()) == 2
     # An error between two states is a line of its own.
     mixed = "\r".join(["1% x", "2% x", "3% x", "4% x", "ERROR: disk full", "5% x"])
     assert "ERROR: disk full" in collapse_progress(mixed).splitlines()

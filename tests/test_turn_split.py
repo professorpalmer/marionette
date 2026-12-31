@@ -44,10 +44,10 @@ def test_a_long_turn_compacts_at_the_limit_and_not_at_each_step(tmp_path, monkey
     cfg.repo = str(tmp_path)
     session = ConversationalSession(cfg)
     session.pilot = FakePilot([
-        json.dumps({"say": f"Step {i}", "actions": [{"kind": "list_dir", "path": f"d{i}"}]}) for i in range(6)
+        json.dumps({"say": f"Step {i}", "actions": [{"kind": "list_dir", "path": f"d{i}"}]}) for i in range(7)
     ] + [json.dumps({"say": "Done.", "actions": []})])
-    # The size before each step. The compaction at step 2 does not help.
-    sizes = [100, 700, 760, 770, 780, 900, 300]
+    # The size before each step. The compaction at step 2 does not help, the one at step 5 does.
+    sizes = [100, 700, 760, 770, 780, 900, 300, 910]
     monkeypatch.setattr(session, "active_context_limit", lambda: 1000)
     monkeypatch.setattr(session, "_estimate_context_tokens", lambda: sizes[session.pilot.current_turn])
     compacted = []
@@ -58,5 +58,6 @@ def test_a_long_turn_compacts_at_the_limit_and_not_at_each_step(tmp_path, monkey
 
     monkeypatch.setattr(session, "_maybe_compact_history", record)
     list(session.send("go"))
-    # The start of the turn, the limit of 750, and again after more than 10% of growth.
-    assert compacted == [(0, False), (2, False), (5, False)]
+    # The start of the turn, the limit of 750, again after more than 10% of growth, and
+    # at the limit again after a compaction that helped.
+    assert compacted == [(0, False), (2, False), (5, False), (7, False)]

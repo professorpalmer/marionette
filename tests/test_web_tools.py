@@ -148,6 +148,13 @@ def test_the_rest_of_a_long_page_stays_readable(monkeypatch, tmp_path):
     ok, _, rest = session._do_read_file(SimpleNamespace(path=address, start_line=990, limit=20, arguments={}))
     assert ok and "the answer is 42" in rest
 
+    # A page of one long line has a second part to read too.
+    page = b"x" * 90_000 + b"the answer is 43"
+    _, _, text = session._do_web_fetch(SimpleNamespace(url="https://docs.example/b", tool_call_id="c2"))
+    address = re.search(r"spill://\S+(?=:)", text).group(0)
+    ok, _, rest = session._do_read_file(SimpleNamespace(path=address, start_line=40, limit=10, arguments={}))
+    assert ok and "the answer is 43" in rest and len(rest) < 15_000
+
 
 def test_read_pdf_confinement_logic():
     with tempfile.TemporaryDirectory() as tmpdir:

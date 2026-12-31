@@ -399,19 +399,28 @@ def web_search(query: str, timeout: int = 10) -> str:
         return f"Error searching the web: {redact_userinfo(e)}"
 
 
+# read_file goes by lines, so a page that is one long line (JSON, minified text)
+# must have line ends in the saved copy. Without them only its start is readable.
+_SAVED_LINE_CHARS = 2000
+_LONG_LINE = re.compile(r"[^\n]{%d}(?=[^\n])" % _SAVED_LINE_CHARS)
+
+
 def _truncate(text: str, source_url: str, save: Optional[Callable[[str], str]] = None) -> str:
     """The first part of a long page. *save* keeps the whole text and gives its address."""
     if len(text) <= WEB_FETCH_LIMIT:
         return text
-    address = save(text) if save is not None else ""
+    lined, splits = _LONG_LINE.subn(lambda m: m.group(0) + "\n", text)
+    address = save(lined) if save is not None else ""
     if address:
-        shown = text[:WEB_FETCH_LIMIT]
+        note = f"Lines are split after {_SAVED_LINE_CHARS:,} characters there. " if splits else ""
+        shown, text = lined[:WEB_FETCH_LIMIT], lined
         # The cut is inside this line, so it is the first one that is not complete.
         line = shown.count("\n") + 1
         return shown + (
             f"\n\n... [the page has {len(text):,} characters and {text.count(chr(10)) + 1:,} lines; "
             f"only the first {WEB_FETCH_LIMIT:,} characters are above. The text above does not show what "
-            f"the rest says. The whole page is at {address}: use read_file on it with start_line {line} "
+            f"the rest says. {note}The whole page is at {address}: use read_file on it with start_line {line} "
+            f"{'and a limit ' if splits else ''}"
             "before you conclude that something is not there]"
         )
     hint = (
