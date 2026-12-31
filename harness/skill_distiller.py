@@ -242,13 +242,13 @@ def _parse_envelope(text: str) -> Optional[Candidate]:
             obj = json.loads(_escape_ctrl_in_strings(raw))
         except json.JSONDecodeError:
             return None
-    name = (obj.get("name") or "").strip()
+    name = str(obj.get("name") or "").strip()
     if not name:
         return None
     return Candidate(
         name=name,
-        description=(obj.get("description") or "").strip(),
-        body=(obj.get("body") or "").strip(),
+        description=str(obj.get("description") or "").strip(),
+        body=str(obj.get("body") or "").strip(),
         cue=" ".join(str(obj.get("cue") or "").split()),
         evidence=_coerce_evidence(obj.get("evidence")),
     )
@@ -298,6 +298,8 @@ def distill_session(pilot, objective: str, findings: List[dict],
     cand = _parse_envelope(getattr(resp, "text", "") or "")
     if not cand:
         return {"status": "skipped", "reason": "no reusable lesson"}
+    if not cand.body:
+        return {"status": "skipped", "reason": "no body"}
     if not cand.cue:
         return {"status": "skipped", "reason": "no cue"}
     if not cand.evidence:

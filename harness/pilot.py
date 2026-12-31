@@ -3039,6 +3039,7 @@ def strip_inline_tool_calls(content: str) -> str:
 
 def _argument_names_of(name: str) -> str:
     """The arguments of a built-in tool, for the message about a wrong call."""
+    name = repair_tool_name(name, None) or name
     for tool in build_tools_schema():
         function = tool.get("function") or {}
         if function.get("name") == name:
@@ -3133,7 +3134,7 @@ def parse_tool_calls(
             if "is not a visible tool" not in err_text and "tool name is missing" not in err_text:
                 err_text = (
                     f"{err_text.rstrip('.')}. Re-issue the tool call with ALL required "
-                    f"arguments{_argument_names_of(repair_tool_name(name, allowed_names) or name)}."
+                    f"arguments{_argument_names_of(name)}."
                 )
             prefix = "" if err_text.startswith("INVALID TOOL CALL") else f"INVALID TOOL CALL '{name}': "
             actions.append(InvalidAction(

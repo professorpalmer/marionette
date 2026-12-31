@@ -1235,14 +1235,14 @@ class ToolDispatchMixin:
             return False, "exception", str(e)
 
     def _do_web_fetch(self, act: PilotAction) -> tuple[bool, str, str]:
-        from .api.redaction import redact_secret_text
+        from .api.redaction import redact_key_shapes
         from .command_jobs import save_result_text
         from .web_tools import web_fetch
 
         def save(text: str) -> tuple:
             # The same call can give another page later, so the name has both.
             name = hashlib.sha256(f"{act.tool_call_id}\n{act.url}".encode("utf-8", "replace")).hexdigest()[:16]
-            text = redact_secret_text(text)
+            text = redact_key_shapes(text)
             uri, path = save_result_text(self, f"page-{name}", text, len(text))
             return uri or path, text
 
@@ -2718,7 +2718,7 @@ class ToolDispatchMixin:
                 except Exception:
                     self._last_ast_preview = None
             note = getattr(self, "note_working_path", None)
-            if callable(note):
+            if write and callable(note):
                 note(target_path, edited=True)
             return True, "success", result.message
         except UnicodeDecodeError as e:

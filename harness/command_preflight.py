@@ -34,7 +34,7 @@ _BARE_PYTHONS = frozenset({"python", "python3"})
 _BARE_PYTEST = "pytest"
 _NODE_CLIENTS = frozenset({"npm", "npx", "pnpm", "yarn"})
 _NODE_DIR_FLAGS = frozenset({"--prefix", "--cwd", "--dir", "-C"})
-_SHELL_CONTROL = frozenset({"&&", "||", "|", ";", "&", ">", ">>", "<", "$(", "`"})
+_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.DOTALL)
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The assignments before the program: ``A=1 B="x y" python ...``.
 _ENV_PREFIX_RE = re.compile(r"""\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+)*""", re.DOTALL)
@@ -103,13 +103,12 @@ def _skip_env_assignments(tokens: List[str]) -> int:
     return idx
 
 
-def _has_shell_control(tokens: List[str]) -> bool:
-    for token in tokens:
-        if token in _SHELL_CONTROL:
-            return True
-        if token.startswith(">") or token.startswith("<"):
-            return True
-    return False
+def _has_shell_control(text: str) -> bool:
+    """True for more than one simple command: a pipe, a list, a redirect to a file, a second line."""
+    if "`" in text or "$(" in text:
+        return True
+    bare = re.sub(r"\d?>&\d", "", _QUOTED.sub("_", text.strip()))
+    return re.search(r"[|;&<>()\n]", bare) is not None
 
 
 def _join_shell(tokens: List[str]) -> str:
@@ -184,7 +183,7 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
     if not tokens:
         return _identity(text, workspace, [])
 
-    if "`" in text or "$(" in text or _has_shell_control(tokens):
+    if _has_shell_control(text):
         return _identity(text, workspace, tokens)
 
     prog_idx = _skip_env_assignments(tokens)
@@ -203,7 +202,7 @@ def _resolve_command_preflight(command: str, repo: str) -> Dict[str, Any]:
         if not _same_interpreter(program_token, venv_python, workspace):
             rewritten_tokens = _rewrite_interpreter(tokens, prog_idx, venv_python)
             # Only the program changes. The rest stays as written, because the shell
-            # still has to read its globs, variables and line ends.
+            # still has to read its globs and variables.
             before = _ENV_PREFIX_RE.match(text).end()
             if not re.match(re.escape(program_token) + r"(?!\S)", text[before:]):
                 return _identity(text, workspace, tokens)

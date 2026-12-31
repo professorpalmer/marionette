@@ -8,11 +8,14 @@ driver reports that itself.
 from __future__ import annotations
 
 import json
+import re
 from typing import Optional
 
 # The one key of the arguments of a call that the model must write again.
 BROKEN_ARGUMENTS_KEY = "_marionette_broken_arguments"
 _NEAR_CHARS = 40
+# The start of true, false, null or a number, or of an escape such as "\\u00e9".
+_CUT_END = re.compile(r"(?:-|t(?:ru?)?|f(?:a(?:ls?)?)?|n(?:ul?)?|\.|[eE][+-]?|\\?u?[0-9a-fA-F]{0,3})?")
 
 
 def settle_tool_arguments(raw: object) -> Optional[str]:
@@ -37,9 +40,8 @@ def settle_tool_arguments(raw: object) -> Optional[str]:
         return json.dumps(json.loads(text, strict=False), ensure_ascii=False)
     except json.JSONDecodeError as error:
         at = error.pos
-        # "Extra data" is text after a complete object, so nothing is cut there.
-        whole = at < len(text.rstrip()) and (text.rstrip().endswith("}") or error.msg == "Extra data")
-        if not whole or error.msg.startswith("Unterminated string"):
+        # A cut text has its error at the end, or in the last value or escape.
+        if error.msg.startswith("Unterminated string") or _CUT_END.fullmatch(text.rstrip(), at):
             return None
         near = text[max(0, at - _NEAR_CHARS):at + _NEAR_CHARS]
         return json.dumps({BROKEN_ARGUMENTS_KEY: {"reason": error.msg, "near": near}}, ensure_ascii=False)

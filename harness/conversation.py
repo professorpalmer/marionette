@@ -1595,6 +1595,9 @@ class ConversationalSession(
             "category": str(row.get("category") or ""),
             "reason": str(row.get("reason") or ""),
             "matched": str(row.get("matched") or ""),
+            # The time starts again: the operator could not answer while the chat was closed.
+            "created_at": time.time(),
+            "expires_at": time.time() + APPROVAL_TTL_SECONDS,
         }
         amendment = row.get("suggested_amendment")
         if isinstance(amendment, str) and amendment.strip():
@@ -1642,6 +1645,8 @@ class ConversationalSession(
             self._approved_commands.clear()
             for pending in restored.values():
                 self._upsert_display_command_approval(pending, status="pending")
+        if restored:
+            self._ensure_approval_sweeper()
 
     def _upsert_display_command_approval(
         self,
@@ -1737,7 +1742,7 @@ class ConversationalSession(
         return dict(pending)
 
     def _ensure_approval_sweeper(self) -> None:
-        if self._approval_sweeper is not None:
+        if getattr(self, "_approval_sweeper", None) is not None:
             return
         stop = getattr(self, "_approval_sweep_stop", None)
         if stop is None:

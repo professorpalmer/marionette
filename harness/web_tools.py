@@ -442,6 +442,8 @@ def _page_text(raw: bytes, content_type: str, is_markup: bool) -> str:
     """The text of a page in the character set that its header, or the page itself, names."""
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8", errors="replace")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
     named = _CHARSET.search(content_type)
     name = named.group(1) if named else ""
     if not name and is_markup:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import time
@@ -47,21 +48,26 @@ def test_the_guard_sees_each_spelling_of_a_forced_push_and_a_piped_download():
 def test_the_safer_push_is_a_valid_command():
     assert suggested_amendment("git push -uf origin main") == "git push -u --force-with-lease origin main"
     assert suggested_amendment("git push --force && rm -f x") == "git push --force-with-lease && rm -f x"
-    assert suggested_amendment("git push --force-if-includes origin main") is None
+    assert suggested_amendment("git push -f; git push origin -f x") == "git push --force-with-lease; git push origin --force-with-lease x"
+    for command in ("git push --force-if-includes origin main", 'git push -o "note -f" origin', "git push -o -f origin", "git push -qo -f"):
+        assert suggested_amendment(command) is None, command
 
 
 def test_an_interpreter_change_leaves_the_rest_of_the_command_to_the_shell(tmp_path):
     _venv(tmp_path)
-    rest = "-c 'import sys' *.txt $HOME\necho two"
+    rest = "-c 'import sys\nprint(1); print(2)' *.txt $HOME 2>&1"
     for before in ("", 'A="x y" B=$C '):
         out = resolve_command_preflight(f"{before}python {rest}", str(tmp_path))
         assert out["rewritten"] and out["command"].startswith(before) and out["command"].endswith(" " + rest)
     assert " -m pytest tests/*.py" in resolve_command_preflight("pytest tests/*.py", str(tmp_path))["command"]
+    for command in ("python a.py\necho two", "pytest|tee a", "pytest;ls", "pytest >out", "(pytest)", "pytest $(ls)"):
+        assert not resolve_command_preflight(command, str(tmp_path))["rewritten"], command
     web = tmp_path / "webapp"
     web.mkdir()
     (web / "package.json").write_text("{}", encoding="utf-8")
-    for flag in ("--prefix=frontend", "-Cfrontend"):
-        assert not resolve_command_preflight(f"npm {flag} test", str(tmp_path))["rewritten"]
+    assert resolve_command_preflight("npm test", str(tmp_path))["rewritten"]
+    for command in ("npm --prefix=frontend test", "npm -Cfrontend test", "npm test|tee log.txt", "npm test;cd x"):
+        assert not resolve_command_preflight(command, str(tmp_path))["rewritten"], command
 
 
 def test_approval_cards(session, tmp_path, monkeypatch):
@@ -77,7 +83,7 @@ def test_approval_cards(session, tmp_path, monkeypatch):
     _venv(tmp_path)
     rewritten = resolve_command_preflight("python x.py", str(tmp_path))["command"]
     row = session._display_command_approval_row(ask("python x.py", hashlib.sha256(rewritten.encode()).hexdigest()), status="pending")
-    assert session._pending_command_approval_from_display_row(row)
+    assert session._pending_command_approval_from_display_row(row)["expires_at"] > time.time()
     assert session._pending_command_approval_from_display_row(dict(row, command="ls")) is None
 
     # The list that cannot be saved is a fault of the disk and not a wrong session.
@@ -107,12 +113,16 @@ def test_a_new_goal_does_not_get_the_limits_of_the_old_one(session):
     assert (goal["token_budget"], goal["output_token_cap"]) == (None, None)
 
 
-def test_memory_refine_and_skill_answers(session, tmp_path):
+def test_memory_refine_and_skill_answers(session, tmp_path, monkeypatch):
     none = SimpleNamespace(get_pilot=lambda: None)
     for call in (skills_api.post_memory_propose_accept, skills_api.post_memory_propose_dismiss):
         assert call({"id": "x"}, none)[0] == 404
     assert skills_api.post_skills_distill(none)[0] == 404
     session._pending_memory_proposals["p"] = {"text": "a fact"}
+    with monkeypatch.context() as broken:
+        broken.setattr(session._memory, "add", lambda **_k: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            session.accept_memory_proposal("p")
     assert session.dismiss_memory_proposal("p")["ok"] and session.dismiss_memory_proposal("p")["ok"]
     assert not session.accept_memory_proposal("p")["ok"]
     proposed = session.handle_refine_slash("/refine local Use tabs")["proposed"]
@@ -130,10 +140,12 @@ def test_distill_keeps_an_archived_skill(tmp_path, monkeypatch):
 
     store = SkillStore(root=str(tmp_path))
     store.save(Skill(name="Fix foo", body="old steps", state="archived", source="manual"))
-    pilot = SimpleNamespace(complete=lambda *_a, **_k: SimpleNamespace(text=""))
+    findings = [{"type": "finding", "headline": "foo breaks on start"}] * 5
+    reply = {"name": "Fix bar", "description": 5, "body": "", "cue": "foo breaks", "evidence": ["foo breaks on start"]}
+    pilot = SimpleNamespace(complete=lambda *_a, **_k: SimpleNamespace(text=json.dumps(reply)))
+    assert skill_distiller.distill_session(pilot, "fix bar", findings, store)["reason"] == "no body"
     monkeypatch.setattr(skill_distiller, "_parse_envelope", lambda _text: skill_distiller.Candidate(
         name="Fix foo", description="d", body="1. new steps", cue="foo breaks", evidence=["foo breaks on start"]))
-    findings = [{"type": "finding", "headline": "foo breaks on start"}] * 5
     result = skill_distiller.distill_session(pilot, "fix foo", findings, store)
     assert "archived" in result.get("reason", ""), result
     assert store.get("fix-foo").body.strip() == "old steps"
@@ -182,15 +194,19 @@ def test_arguments_of_a_tool_call():
 
     assert call("list_dir", "  ").kind == "list_dir"
     assert "write_file needs: path, content" in call("Write File", '{"path": "a"}').content
-    broken = call("list_dir", '{"path": "a"} and more')
-    assert broken.kind == INVALID_ACTION_KIND and "not valid JSON" in broken.content
+    for text in ('{"path": "a"} and more', '{"path": "a",]', '{"path": "a "b" c"}'):
+        assert "not valid JSON" in call("list_dir", text).content, text
+    for text in ('{"path": "a', '{"path": tr', '{"path": -', '{"path": 1.', '{"path": "a\\u00', '{"path": {"a": 1}', '{"path"'):
+        broken = call("list_dir", text)
+        assert broken.kind == INVALID_ACTION_KIND and "TRUNCATED" in broken.content, text
 
 
 def test_a_spinner_with_colors_and_a_bar_with_a_new_unit_are_one_line():
     spinner = "\r".join(f"Working {c}\x1b[K" for c in "|/-\\|/-")
     units = "\r".join(f"Get {v}/s" for v in ("800 kB", "900kB", "1.0MB", "1.2MB", "3MB"))
     clock = "\r".join(f"{p}% {t}" for p, t in ((10, "58s"), (20, "59s"), (30, "1m00s"), (40, "1m01s")))
-    for text in (spinner, units, clock):
+    bits = "\r".join(f"Get {v}" for v in ("10% 800 kbps", "20% 900kbps", "30% 1.0Mbps", "40% 1.2 Mbps"))
+    for text in (spinner, units, clock, bits):
         assert len(collapse_progress(text).splitlines()) == 2, collapse_progress(text)
 
 
@@ -237,6 +253,8 @@ def test_web_pages(session, monkeypatch):
 
     assert fetch("text/plain; charset=ISO-8859-1", "café “x”".encode("cp1252"))[2] == "café “x”"
     assert fetch("text/html", '<meta charset="shift_jis"><p>日本</p>'.encode("shift_jis"))[2] == "日本"
+    assert fetch("text/html", "<p>é</p>".encode("utf-16"))[2] == "é"
+    assert "password = get_password()" in fetch("text/plain", b"password = get_password()\n" + b"x\n" * 9000)[2]
     assert fetch("text/html; charset=nonsense", "<p>é</p>".encode())[2] == "é"
     assert fetch("text/html", b"<section>one</section><article>two</article><pre>three</pre>")[2] == "one\ntwo\nthree"
     # The line number is right for the saved copy, in which a private key is one line.

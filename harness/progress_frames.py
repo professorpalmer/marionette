@@ -24,7 +24,7 @@ _COUNTER = re.compile(
 
 
 # The unit of a number changes while a bar runs: "900 kB/s", "1.2 MB/s", "59s", "1m02s".
-_UNIT = re.compile(r"(?<=\d)\s?(?:[kKMGT]?i?[Bb](?:it)?(?:/s)?|[kKMGT]|it/s|s/it|ms|[hms])(?![A-Za-z])")
+_UNIT = re.compile(r"(?<=\d)\s?(?:[kKMGT]?i?[Bb](?:its?)?(?:ps|/s)?|[kKMGT]|it/s|s/it|ms|[hms])(?![A-Za-z])")
 
 
 def _shape(state: str):
