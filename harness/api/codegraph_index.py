@@ -265,7 +265,7 @@ def index_codegraph_bg(repo_path: str, *, quiet: bool = False):
 
     ``quiet``: an index that is there stays "ready" while it takes the changed files.
     """
-    global codegraph_index_starting
+    global codegraph_index_starting, codegraph_building_repo
     with codegraph_index_lock:
         codegraph_index_starting += 1
     try:
@@ -273,6 +273,8 @@ def index_codegraph_bg(repo_path: str, *, quiet: bool = False):
     finally:
         with codegraph_index_lock:
             codegraph_index_starting -= 1
+            if not codegraph_index_starting and not _indexer_runs():
+                codegraph_building_repo = None
 
 
 def _start_indexer(repo_path: str, quiet: bool = False):
@@ -314,6 +316,9 @@ def _start_indexer(repo_path: str, quiet: bool = False):
     quiet = quiet and codegraph_indexed(repo_path) and repo_path not in codegraph_fail_until
     busy_status = "ready" if quiet else "indexing"
     codegraph_status = busy_status
+    with codegraph_index_lock:
+        if not quiet and not _indexer_runs():
+            codegraph_building_repo = repo_path
     codegraph_status_reason = None
     codegraph_status_cache.pop(repo_path, None)
 
@@ -524,8 +529,7 @@ def get_codegraph_status(repo_path: str) -> str:
     # still in preflight/spawn (status=indexing but proc not assigned yet).
     # Demoting that window to unsupported caused the LeftRail UNSUPPORTED flash.
     alive = codegraph_index_alive()
-    # The name belongs to the indexer process: with no process, nothing is built.
-    building = codegraph_building_repo if alive and codegraph_index_proc else None
+    building = codegraph_building_repo if alive else None
     if building == repo_path:
         return "indexing"
     if building and codegraph_indexed(repo_path):

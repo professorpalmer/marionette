@@ -67,7 +67,8 @@ def test_workspace_open_reports_indexing_before_db(monkeypatch, tmp_path):
 
 
 def test_a_look_at_the_panel_during_the_checks_says_indexing(monkeypatch, tmp_path):
-    """The checks before a new index can take seconds. The old index is not "ready" news then."""
+    """The checks before a new index can take seconds. The old index is not "ready" news then.
+    Another folder that has its index stays ready."""
     repo = tmp_path / "proj"
     (repo / ".codegraph").mkdir(parents=True)
     (repo / ".codegraph" / "codegraph.db").write_bytes(b"x")
@@ -75,15 +76,19 @@ def test_a_look_at_the_panel_during_the_checks_says_indexing(monkeypatch, tmp_pa
     monkeypatch.setattr(cgi, "codegraph_index_proc", None)
     monkeypatch.setattr(cgi, "codegraph_building_repo", "/left/by/an/older/run")
     looks = []
+    other = tmp_path / "other"
+    (other / ".codegraph").mkdir(parents=True)
+    (other / ".codegraph" / "codegraph.db").write_bytes(b"x")
 
     def checks(path):
-        looks.append((cgi.codegraph_index_alive(), srv._get_codegraph_status(path)))
+        looks.append((cgi.codegraph_index_alive(), srv._get_codegraph_status(path), srv._get_codegraph_status(str(other))))
         return {"verdict": "unlikely"}
 
     monkeypatch.setattr(cgi, "prepare_codegraph_scope", checks)
     cgi.index_codegraph_bg(str(repo))
-    assert looks == [(True, "indexing")]
+    assert looks == [(True, "indexing", "ready")]
     assert cgi.codegraph_index_alive() is False
+    assert cgi.codegraph_building_repo is None
 
 
 def test_a_refused_folder_does_not_show_the_advice_of_the_last_one(monkeypatch, tmp_path):
