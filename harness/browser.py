@@ -182,6 +182,8 @@ def _reject_embedded_browser(path: str) -> bool:
     normalized = os.path.normpath(path)
     components = {part.lower() for part in normalized.split(os.sep)}
     executable_name = os.path.basename(normalized).lower()
+    if executable_name.endswith(".exe"):
+        executable_name = executable_name[:-4]
     return (
         "marionette.app" in components
         or "electron.app" in components

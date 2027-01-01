@@ -44,6 +44,13 @@ def test_deleted_file_is_stale(tmp_path):
     # THE REGRESSION: deleting a file must mark the index stale even though no
     # surviving file is newer. Caught via the parent directory's bumped mtime.
     repo = _mk_repo(tmp_path)
+    # The indexer does not read a "venv" folder, so a change in it does not count.
+    (repo / "venv").mkdir()
+    (repo / "venv" / "x.py").write_text("x")
+    _set_mtime(repo / "venv" / "x.py", _NEWER_T)
+    _set_mtime(repo / "venv", _NEWER_T)
+    _set_mtime(repo, _SOURCE_T)
+    assert _codegraph_is_stale(str(repo)) is False
     os.remove(repo / "src" / "b.py")
     _set_mtime(repo / "src", _NEWER_T)
     assert _codegraph_is_stale(str(repo)) is True

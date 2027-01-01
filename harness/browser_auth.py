@@ -98,7 +98,8 @@ def ensure_shared_browser_env(*, headed: Optional[bool] = None, snapshot: bool =
         if current_profile and is_live_browser_user_data_dir(current_profile):
             os.environ.pop("PM_BROWSER_USER_DATA_DIR", None)
         ours = (default_profile_dir(), _small_profile_dir())
-        if (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip() in ours:
+        chosen = (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip()
+        if chosen in ours:
             os.environ.pop("PM_BROWSER_USER_DATA_DIR")  # a sign-in can change the choice
         if not (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip():
             if real_profile_enabled():
@@ -111,7 +112,7 @@ def ensure_shared_browser_env(*, headed: Optional[bool] = None, snapshot: bool =
                     if existing:
                         os.environ["PM_BROWSER_USER_DATA_DIR"] = existing
             if not (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip():
-                if snapshot or not real_profile_enabled():
+                if snapshot or chosen in ours or not real_profile_enabled():
                     window = (os.environ.get("PM_BROWSER_HEADED") or "").strip().lower() in _TRUTHY
                     path = ours[0] if window or _signed_in_mark().exists() else ours[1]
                     Path(path).mkdir(parents=True, exist_ok=True)
@@ -140,6 +141,16 @@ def ensure_shared_browser_env(*, headed: Optional[bool] = None, snapshot: bool =
     return applied
 
 
+def _note_sign_in(engine) -> None:
+    """Later runs use the Chrome profile, when the window of the sign-in did open."""
+    try:
+        info = getattr(engine, "session_info", None)
+        if info is None or info().get("connected"):
+            _signed_in_mark().touch()
+    except Exception:
+        pass
+
+
 def browser_auth_handoff(url: str) -> str:
     """Open ``url`` in the shared visible Chrome. Never return cookies."""
     target = (url or "").strip()
@@ -153,10 +164,6 @@ def browser_auth_handoff(url: str) -> str:
     refused = _browser._guard()
     if refused:
         return refused
-    try:
-        _signed_in_mark().touch()
-    except OSError:
-        pass
     engine = getattr(_browser, "_engine", None)
     if engine is not None:
         fn = getattr(engine, "auth_handoff", None)
@@ -167,10 +174,12 @@ def browser_auth_handoff(url: str) -> str:
                 return "auth handoff failed: %s: %s" % (type(e).__name__, e)
             if result is None:
                 return "auth handoff failed: empty result from browser engine"
+            _note_sign_in(engine)
             return result if isinstance(result, str) else str(result)
     # Older puppetmaster-ai: env is published; navigate still uses the shared
     # profile/port even if the window stays headless until the engine is updated.
     nav = _browser.browser_navigate(target)
+    _note_sign_in(engine)
     port = os.environ.get("PM_BROWSER_CDP_PORT", DEFAULT_CDP_PORT)
     profile = os.environ.get("PM_BROWSER_USER_DATA_DIR", default_profile_dir())
     return (

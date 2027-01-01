@@ -318,8 +318,9 @@ def _start_indexer(repo_path: str, quiet: bool = False):
     codegraph_status_cache.pop(repo_path, None)
 
     # Preflight before spawning: avoid a doomed 10-minute walk of game assets.
+    # A folder with an index passed this check before, or the user said yes.
     try:
-        pre = prepare_codegraph_scope(repo_path)
+        pre = {"verdict": "ok"} if quiet else prepare_codegraph_scope(repo_path)
     except Exception as e:
         deps.diag("server.codegraph_preflight", e)
         pre = {"verdict": "ok"}
@@ -542,7 +543,7 @@ def get_codegraph_status(repo_path: str) -> str:
             return "unsupported"
         # No proc yet (preflight / about to spawn) -- stay indexing.
         return "indexing"
-    if codegraph_status == "needs_scope":
+    if codegraph_status == "needs_scope" and not codegraph_indexed(repo_path):
         return "needs_scope"
     if codegraph_indexed(repo_path):
         codegraph_status = "ready"
@@ -570,9 +571,8 @@ def codegraph_is_stale(repo_path: str) -> bool:
         if not os.path.exists(codegraph_path):
             return False
         cg_mtime = os.path.getmtime(codegraph_path)
-        skip_dirs = {".git", "node_modules", ".venv", ".codegraph", "dist", "build", "__pycache__"}
-        # One extension list with the indexer, so an edit of any indexed language is seen.
-        from ..codegraph_preflight import INDEXABLE_EXTENSIONS as extensions
+        # The same lists as the indexer: an edit of any indexed language is seen, and no other one.
+        from ..codegraph_preflight import INDEXABLE_EXTENSIONS as extensions, _SKIP_DIR_NAMES as skip_dirs
 
         for root, dirs, files in os.walk(repo_path):
             dirs[:] = [d for d in dirs if d not in skip_dirs]

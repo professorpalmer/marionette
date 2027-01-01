@@ -102,7 +102,9 @@ def test_an_indexed_folder_never_says_indexing(tmp_path, monkeypatch):
         get_state_dir=lambda: str(tmp_path),
         get_repo=lambda: str(old),
     ))
-    monkeypatch.setattr(cgi, "prepare_codegraph_scope", lambda path: {"verdict": "ok"})
+    # The folder that has an index is large. That does not stop its update.
+    monkeypatch.setattr(cgi, "prepare_codegraph_scope", lambda path: {
+        "verdict": "unlikely" if path == str(old) else "ok"})
     monkeypatch.setattr(cgi, "prewarm_codegraph_context", lambda path: None)
     monkeypatch.setattr(cgi, "codegraph_index_log_path", lambda: str(tmp_path / "index.log"))
     for name, value in {

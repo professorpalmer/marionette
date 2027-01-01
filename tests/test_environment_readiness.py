@@ -158,6 +158,8 @@ def test_readiness_cache_invalidates_when_pm_browser_chrome_changes(
     ]["remedy"]
     assert rejected["browser"]["path"] is None
 
+    assert browser._reject_embedded_browser("Marionette.exe") and not browser._reject_embedded_browser("chrome.exe")
+
     # Workspace key still partitions the cache independently of chrome env.
     other = tmp_path / "other-ws"
     other.mkdir()

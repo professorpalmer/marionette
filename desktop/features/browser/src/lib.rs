@@ -63,6 +63,8 @@ const DRAFT: &str = "browser.url";
 const EDITING: &str = "browser.editing";
 /// The sessions with open pages, the shown one last.
 const RECENT: &str = "browser.recent";
+/// The sessions that there were when the new chat showed. The session of that chat is not one of them.
+const KNOWN: &str = "browser.known";
 /// Is the URL field focused (`focus:border-accent2`)?
 const FOCUS: &str = "browser.url_focus";
 /// The calls of the desktop bridge, oldest first: `[["popoutBrowser" | "openExternal", url]]`.
@@ -453,11 +455,14 @@ fn reject_banner<S: BrowserHost>() -> El {
 
 /// The `shell.local` keys of one session, and those of the card. A closed card clears them.
 const SESSION_KEYS: [&str; 3] = [TABS, ACTIVE, NEXT];
-const CARD_KEYS: [&str; 5] = [DRAFT, EDITING, FOCUS, MENU_FOCUS, RECENT];
+const CARD_KEYS: [&str; 6] = [DRAFT, EDITING, FOCUS, MENU_FOCUS, RECENT, KNOWN];
 
 /// Ends the pages of session `owner`. Its tabs stay, each with the address that it showed.
 fn close_pages<S: BrowserHost>(s: &mut S, owner: &str) {
     let mut list = stored(s, owner);
+    if list.is_empty() {
+        return;
+    }
     for t in &mut list {
         t.url = live(s, t).url;
         if let Some(engine) = t.engine.take() {
@@ -474,17 +479,15 @@ fn session_changed<S: BrowserHost>(s: &mut S) -> bool {
     if recent.last() == Some(&now) {
         return false;
     }
-    if !now.is_empty() && !stored(s, "").is_empty() {
-        let fresh = stored(s, &now).is_empty();
-        if !fresh {
-            close_pages(s, "");
-        }
+    if now.is_empty() {
+        let known: Vec<&str> = s.shell().sessions.iter().map(|i| i.id.as_str()).collect();
+        let known = json!(known);
+        s.act(Action::Local(KNOWN.into(), known));
+    } else if !stored(s, "").is_empty() && stored(s, &now).is_empty() && !s.shell().local(KNOWN).and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| *v == json!(now))) {
         for name in SESSION_KEYS {
             let v = s.shell().local(name).cloned().unwrap_or(Value::Null);
             s.act(Action::Local(name.into(), Value::Null));
-            if fresh {
-                s.act(Action::Local(key(name, &now), v));
-            }
+            s.act(Action::Local(key(name, &now), v));
         }
         recent.retain(|r| !r.is_empty());
     }
@@ -509,7 +512,7 @@ fn teardown<S: BrowserHost>(s: &mut S) -> bool {
     }
     // `Action::Local(key, Null)` stores `Null`: a cleared card has `Null` here.
     let owners = owners(s);
-    if owners.is_empty() {
+    if owners.is_empty() && CARD_KEYS.iter().all(|k| s.shell().local(k).is_none_or(Value::is_null)) {
         return false;
     }
     for owner in owners {
@@ -1012,6 +1015,7 @@ mod tests {
             assert!(!is_google_signin_reject(no), "{no}");
         }
     }
+    use marionette_ui::shell::SessionInfo;
     use marionette_ui::{BoardOp, Shell};
 
     /// A host with no engine that applies `Local` and records the other actions.
@@ -1106,6 +1110,16 @@ mod tests {
         store(&mut s, &[Tab::new(3, "https://a.example/")], 3);
         show(&mut s, Some("a"));
         assert_eq!(urls(&s), ["https://a.example/"]);
+        // A look at another session does not take the tabs of the new chat.
+        s.shell.sessions = vec![SessionInfo { id: "old".into(), ..Default::default() }];
+        show(&mut s, None);
+        store(&mut s, &[Tab::new(5, "https://new.example/")], 5);
+        show(&mut s, Some("old"));
+        assert_eq!(urls(&s), [DEFAULT_URL]);
+        show(&mut s, None);
+        assert_eq!(urls(&s), ["https://new.example/"]);
+        show(&mut s, Some("made"));
+        assert_eq!(urls(&s), ["https://new.example/"]);
         // Another session starts with its own tab, and the first one keeps its tabs.
         show(&mut s, Some("b"));
         assert_eq!(urls(&s), [DEFAULT_URL]);

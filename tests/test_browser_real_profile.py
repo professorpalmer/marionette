@@ -156,8 +156,21 @@ def test_chrome_runs_only_for_a_sign_in(tmp_path, monkeypatch):
     assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
     assert os.environ["PM_BROWSER_SMALL"] == "1"
 
-    seen = {}
     monkeypatch.setattr(browser, "_guard", lambda: None)
+    # A window that did not open is no sign-in.
+    monkeypatch.setattr(browser, "_engine", type("E", (), {
+        "auth_handoff": staticmethod(lambda url: "No Chrome"), "session_info": staticmethod(lambda: {"connected": False})}))
+    auth.browser_auth_handoff("https://example.com/login")
+    auth.ensure_shared_browser_env(headed=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
+    # A new session keeps the profile when the copy of the real one failed.
+    monkeypatch.setenv("HARNESS_BROWSER_REAL_PROFILE", "1")
+    monkeypatch.setattr(auth, "existing_real_profile_copy", lambda: None)
+    auth.ensure_shared_browser_env(headed=False, snapshot=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
+    monkeypatch.setenv("HARNESS_BROWSER_REAL_PROFILE", "0")
+
+    seen = {}
     monkeypatch.setattr(browser, "_engine", type("E", (), {"auth_handoff": staticmethod(
         lambda url: seen.update(profile=os.environ["PM_BROWSER_USER_DATA_DIR"], small=os.environ.get("PM_BROWSER_SMALL")) or "ok")}))
     assert auth.browser_auth_handoff("https://example.com/login") == "ok"
