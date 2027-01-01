@@ -712,6 +712,10 @@ impl Host {
     /// with no rows, so the app posts no switch and reads no transcript (React
     /// `publishActiveSession`, `seededEmpty`).
     pub fn open_created(&mut self, id: &str) {
+        #[cfg(feature = "browser")]
+        if self.shell.active.is_none() {
+            mn_browser::session_made(self, id);
+        }
         let Some(new) = self.new_chat.take() else {
             // With no chat before, the user was in this one: the line about a file stays.
             let line = self.upload_error.take().filter(|_| self.shell.active.is_none());

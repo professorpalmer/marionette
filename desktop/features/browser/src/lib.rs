@@ -63,8 +63,8 @@ const DRAFT: &str = "browser.url";
 const EDITING: &str = "browser.editing";
 /// The sessions with open pages, the shown one last.
 const RECENT: &str = "browser.recent";
-/// The sessions that there were when the new chat showed. The session of that chat is not one of them.
-const KNOWN: &str = "browser.known";
+/// The session that the app made from the new chat ([`session_made`]).
+const MADE: &str = "browser.made";
 /// Is the URL field focused (`focus:border-accent2`)?
 const FOCUS: &str = "browser.url_focus";
 /// The calls of the desktop bridge, oldest first: `[["popoutBrowser" | "openExternal", url]]`.
@@ -455,7 +455,7 @@ fn reject_banner<S: BrowserHost>() -> El {
 
 /// The `shell.local` keys of one session, and those of the card. A closed card clears them.
 const SESSION_KEYS: [&str; 3] = [TABS, ACTIVE, NEXT];
-const CARD_KEYS: [&str; 6] = [DRAFT, EDITING, FOCUS, MENU_FOCUS, RECENT, KNOWN];
+const CARD_KEYS: [&str; 6] = [DRAFT, EDITING, FOCUS, MENU_FOCUS, RECENT, MADE];
 
 /// Ends the pages of session `owner`. Its tabs stay, each with the address that it showed.
 fn close_pages<S: BrowserHost>(s: &mut S, owner: &str) {
@@ -472,18 +472,30 @@ fn close_pages<S: BrowserHost>(s: &mut S, owner: &str) {
     s.act(Action::Local(key(TABS, owner), Value::Array(list.iter().map(Tab::json).collect())));
 }
 
-/// Runs when another session shows. The tabs of a new chat go to its session when that is made.
+/// The app made session `id` from the new chat that shows: that session gets the tabs of the chat.
+pub fn session_made<S: ShellHost>(s: &mut S, id: &str) {
+    if s.shell().board.shows(TAB) {
+        s.act(Action::Local(MADE.into(), json!(id)));
+    }
+}
+
+/// Runs when another session shows.
 fn session_changed<S: BrowserHost>(s: &mut S) -> bool {
     let now = owner(s);
     let mut recent: Vec<String> = s.shell().local(RECENT).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     if recent.last() == Some(&now) {
         return false;
     }
-    if now.is_empty() {
-        let known: Vec<&str> = s.shell().sessions.iter().map(|i| i.id.as_str()).collect();
-        let known = json!(known);
-        s.act(Action::Local(KNOWN.into(), known));
-    } else if !stored(s, "").is_empty() && stored(s, &now).is_empty() && !s.shell().local(KNOWN).and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| *v == json!(now))) {
+    let made = s.shell().local(MADE).is_some_and(|m| *m == json!(now));
+    s.act(Action::Local(MADE.into(), Value::Null));
+    let first = stored(s, "");
+    if !made && !now.is_empty() && matches!(first.as_slice(), [only] if live(s, only).url == DEFAULT_URL) {
+        // Nobody used the page of the new chat, for example at the start of the app.
+        close_pages(s, "");
+        SESSION_KEYS.iter().for_each(|name| s.act(Action::Local((*name).into(), Value::Null)));
+        recent.retain(|r| !r.is_empty());
+    }
+    if made && !first.is_empty() && stored(s, &now).is_empty() {
         for name in SESSION_KEYS {
             let v = s.shell().local(name).cloned().unwrap_or(Value::Null);
             s.act(Action::Local(name.into(), Value::Null));
@@ -1015,7 +1027,6 @@ mod tests {
             assert!(!is_google_signin_reject(no), "{no}");
         }
     }
-    use marionette_ui::shell::SessionInfo;
     use marionette_ui::{BoardOp, Shell};
 
     /// A host with no engine that applies `Local` and records the other actions.
@@ -1100,6 +1111,7 @@ mod tests {
     fn each_session_has_its_own_tabs() {
         let mut s = Fake::default();
         s.shell.board.columns = vec![vec![TAB.into()]];
+        s.shell.board.open = true;
         let urls = |s: &Fake| tabs(s).into_iter().map(|t| t.url).collect::<Vec<_>>();
         let show = |s: &mut Fake, id: Option<&str>| {
             s.shell.active = id.map(str::to_owned);
@@ -1108,18 +1120,24 @@ mod tests {
         // The tabs of a new chat go to its session.
         show(&mut s, None);
         store(&mut s, &[Tab::new(3, "https://a.example/")], 3);
+        session_made(&mut s, "a");
         show(&mut s, Some("a"));
         assert_eq!(urls(&s), ["https://a.example/"]);
         // A look at another session does not take the tabs of the new chat.
-        s.shell.sessions = vec![SessionInfo { id: "old".into(), ..Default::default() }];
         show(&mut s, None);
         store(&mut s, &[Tab::new(5, "https://new.example/")], 5);
         show(&mut s, Some("old"));
         assert_eq!(urls(&s), [DEFAULT_URL]);
         show(&mut s, None);
         assert_eq!(urls(&s), ["https://new.example/"]);
+        session_made(&mut s, "made");
         show(&mut s, Some("made"));
         assert_eq!(urls(&s), ["https://new.example/"]);
+        // A start page that nobody used ends.
+        show(&mut s, None);
+        store(&mut s, &[Tab::new(0, DEFAULT_URL)], 0);
+        show(&mut s, Some("old"));
+        assert!(!owners(&s).contains(&String::new()));
         // Another session starts with its own tab, and the first one keeps its tabs.
         show(&mut s, Some("b"));
         assert_eq!(urls(&s), [DEFAULT_URL]);

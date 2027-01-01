@@ -73,6 +73,7 @@ def test_a_look_at_the_panel_during_the_checks_says_indexing(monkeypatch, tmp_pa
     (repo / ".codegraph" / "codegraph.db").write_bytes(b"x")
     monkeypatch.setattr(srv, "_puppetmaster_available", lambda: True)
     monkeypatch.setattr(cgi, "codegraph_index_proc", None)
+    monkeypatch.setattr(cgi, "codegraph_building_repo", "/left/by/an/older/run")
     looks = []
 
     def checks(path):

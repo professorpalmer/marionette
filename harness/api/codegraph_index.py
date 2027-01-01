@@ -524,9 +524,11 @@ def get_codegraph_status(repo_path: str) -> str:
     # still in preflight/spawn (status=indexing but proc not assigned yet).
     # Demoting that window to unsupported caused the LeftRail UNSUPPORTED flash.
     alive = codegraph_index_alive()
-    if alive and codegraph_building_repo == repo_path:
+    # The name belongs to the indexer process: with no process, nothing is built.
+    building = codegraph_building_repo if alive and codegraph_index_proc else None
+    if building == repo_path:
         return "indexing"
-    if alive and codegraph_building_repo and codegraph_indexed(repo_path):
+    if building and codegraph_indexed(repo_path):
         # Another folder gets its index.
         return "ready"
     if codegraph_status == "indexing":
