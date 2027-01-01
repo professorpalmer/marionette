@@ -806,6 +806,9 @@ def run_cancellable(
     from harness import os_sandbox
     from harness.child_env import model_child_env
 
+    from puppetmaster import small_browser
+
+    command, browser_note = small_browser.for_command(command, wait=False)
     spawn_command = command
     sandbox_cleanup = None
     spawn_env = model_child_env()
@@ -859,7 +862,7 @@ def run_cancellable(
         return (f"Failed to execute command: {e}", -1, "error")
 
     try:
-        return _run_cancellable_wait(
+        output, code, status = _run_cancellable_wait(
             proc,
             cancel_event=cancel_event,
             stale_cancel=stale_cancel,
@@ -869,6 +872,7 @@ def run_cancellable(
             fcntl=fcntl,
             live=live,
         )
+        return (f"{output.rstrip()}\n{browser_note}" if browser_note else output, code, status)
     finally:
         if live is not None:
             live.detach_proc(proc)

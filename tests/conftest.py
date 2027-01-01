@@ -40,6 +40,8 @@ _FULL_AUTO_SAFETY_MODULES = frozenset({
 })
 
 os.environ["PMHARNESS_MCP_ALLOW_PRIVATE"] = "1"
+# No test downloads the browser of Puppetmaster.
+os.environ["PM_BROWSER_SMALL"] = "0"
 
 # Host secrets (PYPI_API_TOKEN, GH_TOKEN, provider keys ...) must not reach the
 # suite: a failed assert on a mocked launch prints the whole child env into the

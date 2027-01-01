@@ -111,6 +111,8 @@ pub struct Host {
     pub context_left: u8,
     /// The next read of the session list, after one that failed.
     pub sessions_retry: Option<f64>,
+    /// When the app reads the workspace again, while the open folder gets its CodeGraph index.
+    pub codegraph_next: Option<f64>,
     /// The session list reads in a row that reached no backend.
     pub backend_misses: u32,
     /// False when the app left the backend of the last `connect`.
@@ -328,6 +330,7 @@ impl Host {
             #[cfg(feature = "composer")]
             context_left: 0,
             sessions_retry: None,
+            codegraph_next: None,
             backend_misses: 0,
             net_live: Arc::default(),
             #[cfg(feature = "composer")]

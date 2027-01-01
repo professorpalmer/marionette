@@ -10,6 +10,11 @@
 //! tab that the user never opens loads nothing. React loads each `<webview>` at once; the visible
 //! result is the same. Without an engine the page is an empty box.
 //!
+//! Each session has its own tabs (owner request, not in React). The state keys carry the id of
+//! the session, and a switch shows the tabs of the other session. The pages of a session that
+//! does not show stay open, so they are as the user left them. Only the last [`KEEP`] sessions
+//! keep open pages: an older one loads its pages again when it shows. All pages share the sign-ins.
+//!
 //! The agent browser bridge of the app (`apps/desktop/src/agent_browser.rs`, Electron
 //! `setBrowserContext` and `onActivateBrowserTab`) reads the tabs with [`agent_tabs`] and shows a
 //! tab with [`agent_activate`].
@@ -41,7 +46,10 @@ pub const WANTS: &[&str] = &[];
 pub const POLL_MS: u64 = 0;
 pub const IDLE_POLL_MS: u64 = 0;
 
-// `shell.local` keys.
+/// The sessions that keep open pages.
+const KEEP: usize = 6;
+
+// `shell.local` keys. `TABS`, `ACTIVE` and `NEXT` are of one session (`key`).
 
 /// The tabs: `[{"id", "url", "title", "engine"}]` (`engine` is the engine tab id or null).
 const TABS: &str = "browser.tabs";
@@ -53,6 +61,8 @@ const NEXT: &str = "browser.next";
 const DRAFT: &str = "browser.url";
 /// Does the field show the draft (`editing`)? Else it shows the URL of the active tab.
 const EDITING: &str = "browser.editing";
+/// The sessions with open pages, the shown one last.
+const RECENT: &str = "browser.recent";
 /// Is the URL field focused (`focus:border-accent2`)?
 const FOCUS: &str = "browser.url_focus";
 /// The calls of the desktop bridge, oldest first: `[["popoutBrowser" | "openExternal", url]]`.
@@ -142,26 +152,48 @@ fn live<S: BrowserHost>(s: &S, t: &Tab) -> Live {
     Live { url, title, loading, can_back: e.can_go_back, can_fwd: e.can_go_forward }
 }
 
+/// The session of the card. Empty while a new chat has no session yet.
+fn owner<S: ShellHost>(s: &S) -> String {
+    s.shell().active.clone().unwrap_or_default()
+}
+
+/// The `shell.local` key `name` of session `owner`.
+fn key(name: &str, owner: &str) -> String {
+    if owner.is_empty() { name.to_owned() } else { format!("{name}@{owner}") }
+}
+
+/// The sessions that have tabs.
+fn owners<S: ShellHost>(s: &S) -> Vec<String> {
+    let of = |k: &str| k.strip_prefix(TABS).and_then(|k| if k.is_empty() { Some("") } else { k.strip_prefix('@') }).map(str::to_owned);
+    s.shell().local.iter().filter(|(_, v)| !v.is_null()).filter_map(|(k, _)| of(k)).collect()
+}
+
+/// The stored tabs of session `owner`.
+fn stored<S: ShellHost>(s: &S, owner: &str) -> Vec<Tab> {
+    s.shell().local(&key(TABS, owner)).and_then(Value::as_array).map(|a| a.iter().filter_map(Tab::parse).collect()).unwrap_or_default()
+}
+
 fn tabs<S: ShellHost>(s: &S) -> Vec<Tab> {
-    let list: Vec<Tab> = s.shell().local(TABS).and_then(Value::as_array).map(|a| a.iter().filter_map(Tab::parse).collect()).unwrap_or_default();
+    let list = stored(s, &owner(s));
     if list.is_empty() { vec![Tab::new(0, DEFAULT_URL)] } else { list }
 }
 
 fn active_id<S: ShellHost>(s: &S, list: &[Tab]) -> u64 {
-    let id = s.shell().local(ACTIVE).and_then(Value::as_u64);
+    let id = s.shell().local(&key(ACTIVE, &owner(s))).and_then(Value::as_u64);
     id.filter(|id| list.iter().any(|t| t.id == *id)).unwrap_or(list[0].id)
 }
 
 fn next_id<S: ShellHost>(s: &mut S, list: &[Tab]) -> u64 {
-    let stored = s.shell().local(NEXT).and_then(Value::as_u64).unwrap_or(0);
+    let stored = s.shell().local(&key(NEXT, &owner(s))).and_then(Value::as_u64).unwrap_or(0);
     let id = stored.max(list.iter().map(|t| t.id + 1).max().unwrap_or(0));
-    s.act(Action::Local(NEXT.into(), json!(id + 1)));
+    s.act(Action::Local(key(NEXT, &owner(s)), json!(id + 1)));
     id
 }
 
 fn store<S: ShellHost>(s: &mut S, list: &[Tab], active: u64) {
-    s.act(Action::Local(TABS.into(), Value::Array(list.iter().map(Tab::json).collect())));
-    s.act(Action::Local(ACTIVE.into(), json!(active)));
+    let owner = owner(s);
+    s.act(Action::Local(key(TABS, &owner), Value::Array(list.iter().map(Tab::json).collect())));
+    s.act(Action::Local(key(ACTIVE, &owner), json!(active)));
 }
 
 /// The active tab and its live state.
@@ -278,7 +310,7 @@ fn close_shortcut<S: BrowserHost>(s: &mut S) {
 }
 
 fn activate<S: BrowserHost>(s: &mut S, id: u64) {
-    s.act(Action::Local(ACTIVE.into(), json!(id)));
+    s.act(Action::Local(key(ACTIVE, &owner(s)), json!(id)));
 }
 
 /// `go(raw)`: the active tab loads the normalized URL.
@@ -419,8 +451,54 @@ fn reject_banner<S: BrowserHost>() -> El {
         .child(button)
 }
 
-/// The `shell.local` keys of the card. A closed card clears them.
-const STATE_KEYS: [&str; 7] = [TABS, ACTIVE, NEXT, DRAFT, EDITING, FOCUS, MENU_FOCUS];
+/// The `shell.local` keys of one session, and those of the card. A closed card clears them.
+const SESSION_KEYS: [&str; 3] = [TABS, ACTIVE, NEXT];
+const CARD_KEYS: [&str; 5] = [DRAFT, EDITING, FOCUS, MENU_FOCUS, RECENT];
+
+/// Ends the pages of session `owner`. Its tabs stay, each with the address that it showed.
+fn close_pages<S: BrowserHost>(s: &mut S, owner: &str) {
+    let mut list = stored(s, owner);
+    for t in &mut list {
+        t.url = live(s, t).url;
+        if let Some(engine) = t.engine.take() {
+            s.web_mut().close_tab(engine);
+        }
+    }
+    s.act(Action::Local(key(TABS, owner), Value::Array(list.iter().map(Tab::json).collect())));
+}
+
+/// Runs when another session shows. The tabs of a new chat go to its session when that is made.
+fn session_changed<S: BrowserHost>(s: &mut S) -> bool {
+    let now = owner(s);
+    let mut recent: Vec<String> = s.shell().local(RECENT).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    if recent.last() == Some(&now) {
+        return false;
+    }
+    if !now.is_empty() && !stored(s, "").is_empty() {
+        let fresh = stored(s, &now).is_empty();
+        if !fresh {
+            close_pages(s, "");
+        }
+        for name in SESSION_KEYS {
+            let v = s.shell().local(name).cloned().unwrap_or(Value::Null);
+            s.act(Action::Local(name.into(), Value::Null));
+            if fresh {
+                s.act(Action::Local(key(name, &now), v));
+            }
+        }
+        recent.retain(|r| !r.is_empty());
+    }
+    recent.retain(|r| *r != now);
+    recent.push(now);
+    while recent.len() > KEEP {
+        let old = recent.remove(0);
+        close_pages(s, &old);
+    }
+    s.act(Action::Local(RECENT.into(), json!(recent)));
+    // The URL field is one field for all sessions.
+    s.act(Action::Local(EDITING.into(), json!(false)));
+    true
+}
 
 /// React unmounts `BrowserPane` when the card closes (`RightPane.tsx`): each `<webview>` ends and
 /// the next mount starts with one tab. This closes each engine tab and clears the card state.
@@ -430,15 +508,19 @@ fn teardown<S: BrowserHost>(s: &mut S) -> bool {
         return false;
     }
     // `Action::Local(key, Null)` stores `Null`: a cleared card has `Null` here.
-    if s.shell().local(TABS).is_none_or(Value::is_null) {
+    let owners = owners(s);
+    if owners.is_empty() {
         return false;
     }
-    for t in tabs(s) {
-        if let Some(engine) = t.engine {
+    for owner in owners {
+        for engine in stored(s, &owner).into_iter().filter_map(|t| t.engine) {
             s.web_mut().close_tab(engine);
         }
+        for name in SESSION_KEYS {
+            s.act(Action::Local(key(name, &owner), Value::Null));
+        }
     }
-    for key in STATE_KEYS {
+    for key in CARD_KEYS {
         s.act(Action::Local(key.into(), Value::Null));
     }
     true
@@ -450,7 +532,7 @@ pub fn sync<S: BrowserHost>(s: &mut S, tx: &mut Tx) -> bool {
     if !s.shell().board.shows(TAB) {
         return teardown(s);
     }
-    let mut changed = false;
+    let mut changed = session_changed(s);
     if let Some(url) = s.shell().local(BROWSER_URL).and_then(Value::as_str).map(str::to_owned) {
         // `Null` clears the waiting URL (`__pmPendingBrowserUrl = null`).
         s.act(Action::Local(BROWSER_URL.into(), Value::Null));
@@ -486,7 +568,9 @@ pub fn sync<S: BrowserHost>(s: &mut S, tx: &mut Tx) -> bool {
     if dirty {
         store(s, &list, id);
     }
-    s.web_mut().set_prompt_tabs(list.iter().filter_map(|t| t.engine));
+    // A page of a hidden session keeps its question until the user is there again.
+    let asking: Vec<u64> = owners(s).iter().flat_map(|o| stored(s, o)).filter_map(|t| t.engine).collect();
+    s.web_mut().set_prompt_tabs(asking);
     changed || dirty
 }
 
@@ -1003,9 +1087,40 @@ mod tests {
         s.shell.board.columns.clear();
         assert!(teardown(&mut s));
         assert_eq!(tabs(&s), vec![Tab::new(0, DEFAULT_URL)]);
-        assert!(STATE_KEYS.iter().all(|k| s.shell.local.get(*k).is_none_or(Value::is_null)));
+        assert!(SESSION_KEYS.iter().chain(&CARD_KEYS).all(|k| s.shell.local.get(*k).is_none_or(Value::is_null)));
         // Nothing is left to clear, so the next poll changes nothing.
         assert!(!teardown(&mut s));
+    }
+
+    #[test]
+    fn each_session_has_its_own_tabs() {
+        let mut s = Fake::default();
+        s.shell.board.columns = vec![vec![TAB.into()]];
+        let urls = |s: &Fake| tabs(s).into_iter().map(|t| t.url).collect::<Vec<_>>();
+        let show = |s: &mut Fake, id: Option<&str>| {
+            s.shell.active = id.map(str::to_owned);
+            session_changed(s);
+        };
+        // The tabs of a new chat go to its session.
+        show(&mut s, None);
+        store(&mut s, &[Tab::new(3, "https://a.example/")], 3);
+        show(&mut s, Some("a"));
+        assert_eq!(urls(&s), ["https://a.example/"]);
+        // Another session starts with its own tab, and the first one keeps its tabs.
+        show(&mut s, Some("b"));
+        assert_eq!(urls(&s), [DEFAULT_URL]);
+        open_in_new_tab(&mut s, "https://b.example/");
+        show(&mut s, Some("a"));
+        assert_eq!((urls(&s), active_id(&s, &tabs(&s))), (vec!["https://a.example/".to_owned()], 3));
+        // Many sessions later its pages are closed, and its tabs are still there.
+        s.act(Action::Local(key(TABS, "a"), json!([{"id": 3, "url": "https://a.example/", "engine": 7}])));
+        (0..KEEP).for_each(|i| show(&mut s, Some(&format!("s{i}"))));
+        show(&mut s, Some("a"));
+        assert_eq!((urls(&s), tabs(&s)[0].engine), (vec!["https://a.example/".to_owned()], None));
+        // A closed card ends the tabs of every session.
+        s.shell.board.columns.clear();
+        assert!(teardown(&mut s));
+        assert!(owners(&s).is_empty());
     }
 
     #[test]

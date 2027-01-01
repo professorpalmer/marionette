@@ -209,7 +209,18 @@ pub fn codegraph_status(shell: &Shell, repo: &str, current: bool) -> Option<Stri
     if current && let Some(s) = shell.get(crate::WORKSPACE).and_then(|w| w["codegraph_status"].as_str()).filter(|s| !s.is_empty()) {
         return Some(s.to_owned());
     }
-    shell.local(CODEGRAPH).and_then(|m| m.get(repo)).and_then(Value::as_str).map(str::to_owned)
+    // Marionette: nothing reads the status of the other folders again, so "indexing" has no end there.
+    shell.local(CODEGRAPH).and_then(|m| m.get(repo)).and_then(Value::as_str).filter(|s| !codegraph_busy(s)).map(str::to_owned)
+}
+
+/// Does the folder get its index now?
+pub fn codegraph_busy(status: &str) -> bool {
+    matches!(status, "indexing" | "pending")
+}
+
+/// The open folder gets its index: the app reads `GET /api/workspace` again until it is ready.
+pub fn codegraph_waits(shell: &Shell) -> bool {
+    shell.get(crate::WORKSPACE).and_then(|w| w["codegraph_status"].as_str()).is_some_and(codegraph_busy)
 }
 
 /// `codegraphAttentionLabel`: the tag text, or none for `ready`, `none` and no status.

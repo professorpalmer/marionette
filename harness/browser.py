@@ -209,6 +209,14 @@ def _find_standalone_chrome() -> Optional[str]:
     return None
 
 
+def _small_browser() -> Optional[str]:
+    """The browser with no window. Puppetmaster downloads it at the first use."""
+    if os.environ.get("PM_BROWSER_CHROME", "").strip():
+        return None
+    from puppetmaster import small_browser
+    return small_browser.program()
+
+
 if _engine is not None and hasattr(_engine, "_find_chrome"):
     # The engine has a shorter list. The browser that the check finds is the one that starts.
     _engine._find_chrome = _find_standalone_chrome
@@ -233,7 +241,7 @@ def _probe_standalone_chrome(*, refresh: bool = False) -> Optional[str]:
     cached = _chrome_probe_cache.get(key)
     if cached is not None and not refresh and (now - cached[0]) < _CHROME_PROBE_TTL_SECONDS:
         return cached[1]
-    path = _find_standalone_chrome()
+    path = _find_standalone_chrome() or _small_browser()
     _chrome_probe_cache.clear()
     _chrome_probe_cache[key] = (now, path)
     return path
@@ -277,7 +285,7 @@ def _guard() -> Optional[str]:
                     "browser unavailable: PM_BROWSER_CHROME does not name an "
                     "executable; install Chrome/Chromium or set PM_BROWSER_CHROME"
                 )
-        elif _find_standalone_chrome() is None:
+        elif _find_standalone_chrome() is None and _small_browser() is None:
             return (
                 "browser unavailable: install Chrome/Chromium or set "
                 "PM_BROWSER_CHROME to its standalone executable"

@@ -31,6 +31,7 @@ def own_profile_roots(home: Optional[str] = None, platform: Optional[str] = None
     return [
         join(base, ".pmharness", "browser-profile"),
         join(base, ".pmharness", "browser-profile-real"),
+        join(base, ".pmharness", "browser-profile-small"),
         join(base, ".puppetmaster", "browser-profile"),
         join(base, ".puppetmaster", "browser-profiles"),
     ]

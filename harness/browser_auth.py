@@ -8,6 +8,8 @@ This module publishes the ``PM_BROWSER_*`` env contract that
 - ``PM_BROWSER_USER_DATA_DIR`` -- durable profile (cookies stay on disk)
 - ``PM_BROWSER_CDP_PORT`` -- shared debugging port; workers attach
 - ``PM_BROWSER_HEADED`` -- visible window for interactive login
+- ``PM_BROWSER_SMALL`` -- 1: the profile has no sign-in, so the browser with no
+  window of Puppetmaster is used (a full Chrome puts an icon in the Dock of a Mac)
 
 Default on for the desktop app; off in CI and pytest unless
 ``HARNESS_BROWSER_AUTH=1``. Never logs cookies or passwords.
@@ -34,6 +36,16 @@ _FALSY = ("0", "false", "no", "off")
 
 def default_profile_dir() -> str:
     return str(Path.home() / ".pmharness" / "browser-profile")
+
+
+def _small_profile_dir() -> str:
+    """The profile of the small browser. It cannot read the sign-ins that Chrome stores."""
+    return default_profile_dir() + "-small"
+
+
+def _signed_in_mark() -> Path:
+    """This file says that the user opened a sign-in window with the Chrome profile."""
+    return Path(default_profile_dir()) / ".marionette-sign-in"
 
 
 def _is_ci_or_pytest() -> bool:
@@ -85,6 +97,9 @@ def ensure_shared_browser_env(*, headed: Optional[bool] = None, snapshot: bool =
         current_profile = (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip()
         if current_profile and is_live_browser_user_data_dir(current_profile):
             os.environ.pop("PM_BROWSER_USER_DATA_DIR", None)
+        ours = (default_profile_dir(), _small_profile_dir())
+        if (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip() in ours:
+            os.environ.pop("PM_BROWSER_USER_DATA_DIR")  # a sign-in can change the choice
         if not (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip():
             if real_profile_enabled():
                 if snapshot:
@@ -97,9 +112,15 @@ def ensure_shared_browser_env(*, headed: Optional[bool] = None, snapshot: bool =
                         os.environ["PM_BROWSER_USER_DATA_DIR"] = existing
             if not (os.environ.get("PM_BROWSER_USER_DATA_DIR") or "").strip():
                 if snapshot or not real_profile_enabled():
-                    path = default_profile_dir()
+                    window = (os.environ.get("PM_BROWSER_HEADED") or "").strip().lower() in _TRUTHY
+                    path = ours[0] if window or _signed_in_mark().exists() else ours[1]
                     Path(path).mkdir(parents=True, exist_ok=True)
                     os.environ["PM_BROWSER_USER_DATA_DIR"] = path
+        if (os.environ.get("PM_BROWSER_SMALL") or "").strip() != "0":
+            if os.environ.get("PM_BROWSER_USER_DATA_DIR") == ours[1]:
+                os.environ["PM_BROWSER_SMALL"] = "1"
+            else:
+                os.environ.pop("PM_BROWSER_SMALL", None)
         if not (os.environ.get("PM_BROWSER_CDP_PORT") or "").strip():
             os.environ["PM_BROWSER_CDP_PORT"] = DEFAULT_CDP_PORT
         applied = {
@@ -132,6 +153,10 @@ def browser_auth_handoff(url: str) -> str:
     refused = _browser._guard()
     if refused:
         return refused
+    try:
+        _signed_in_mark().touch()
+    except OSError:
+        pass
     engine = getattr(_browser, "_engine", None)
     if engine is not None:
         fn = getattr(engine, "auth_handoff", None)

@@ -713,6 +713,10 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
             tx.wake_at(at);
         }
     }
+    #[cfg(feature = "rail")]
+    if let Some(at) = codegraph_read(s, now) {
+        tx.wake_at(at);
+    }
     window_state::sync(now, tx);
     s.poll_panels(now, tx);
     #[cfg(all(feature = "jobs", feature = "timeline"))]
@@ -848,6 +852,21 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     }
     let held = sv::jump::held(s);
     changed | s.arrivals.poll(&s.knobs, now, tx, held.as_ref()) | sv::poll(s, now, tx)
+}
+
+/// The folder row says "indexing" until the workspace read gives another status, so the app reads
+/// the workspace again each 2 s in that time. Returns the time of the next read.
+#[cfg(feature = "rail")]
+fn codegraph_read(s: &mut Host, now: f64) -> Option<f64> {
+    if !mn_rail::codegraph_waits(&s.shell) {
+        s.codegraph_next = None;
+        return None;
+    }
+    if s.codegraph_next.is_some_and(|at| now >= at) {
+        let _ = s.cmds.send(net::Cmd::Get("/api/workspace".into()));
+        s.codegraph_next = None;
+    }
+    Some(*s.codegraph_next.get_or_insert(now + 2.0))
 }
 
 /// An event of the Terminal card: its own `sync` runs in the same poll and asks for a redraw when
@@ -1937,6 +1956,23 @@ fn main() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The folder row said "indexing" until the user left the session: nothing read the status again.
+    #[cfg(feature = "rail")]
+    #[test]
+    fn the_indexing_sign_ends_when_the_index_is_ready() {
+        let mut h = Host::new();
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        let reads = || rx.try_iter().filter(|c| matches!(c, net::Cmd::Get(p) if p == "/api/workspace")).count();
+        let status = |h: &mut Host, st: &str| h.shell.store_get("/api/workspace".into(), Ok(json!({"repo": "/Users/me/app", "codegraph_status": st})));
+        status(&mut h, "indexing");
+        assert_eq!((codegraph_read(&mut h, 10.0), reads()), (Some(12.0), 0));
+        assert_eq!((codegraph_read(&mut h, 11.0), reads()), (Some(12.0), 0));
+        assert_eq!((codegraph_read(&mut h, 12.0), reads()), (Some(14.0), 1));
+        status(&mut h, "ready");
+        assert_eq!((codegraph_read(&mut h, 14.0), reads()), (None, 0));
+    }
 
     /// The Local Models stream sends a snapshot, then events and keepalives without one.
     #[test]
