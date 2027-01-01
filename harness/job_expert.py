@@ -296,4 +296,5 @@ def fit(projected, spare, size):
         if usage.get('source_artifact_id') in dropped:
             usage['source_artifact_id'] = None
     projected['coverage']['artifacts'] = 'partial'
-    projected.update(kind='partial', reason='response_budget', quality='unverified')
+    projected.update(kind='partial', reason='response_budget',
+                     quality='degraded' if projected['quality'] == 'degraded' else 'unverified')

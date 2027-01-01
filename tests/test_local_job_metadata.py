@@ -140,6 +140,8 @@ def test_a_failed_worker_says_why(tmp_path):
         facts = dict(worktree_diff_empty=empty, requested_mode='analysis' if empty else 'implement', failure_reason='disk full')
         runner._local_jobs['local-a']['artifacts'] = [dict(type='error', headline=_worker_provenance_text(facts))]
         assert why('local-a')['text'] == 'disk full'
+    runner._local_jobs['local-a']['artifacts'] = [dict(type='error', headline='[provenance] agentic_no_diff: Worker produced no changes')]
+    assert why('local-a') is None
 
 
 def test_retained_history_and_classifications(tmp_path):

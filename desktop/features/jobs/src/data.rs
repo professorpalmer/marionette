@@ -808,26 +808,35 @@ pub fn wave_end(workers: &[&Job]) -> (Ended, String) {
     }
 }
 
-/// The first sentence of a task and the text after it, as `task_title` of the backend cuts them:
-/// "e.g." and "i.e." end nothing, and the number of a list is no sentence.
-fn sentence(goal: &str) -> (&str, &str) {
-    let mut goal = goal.trim();
-    if let Some((number, rest)) = goal.split_once([' ', '\t'])
-        && number.strip_suffix(['.', ')']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    {
-        goal = rest.trim_start();
+/// The first sentence of a task and the text after it, by the rule of `task_title` of the backend:
+/// "e.g." and "i.e." end nothing, a line that goes on in lower case is one sentence, and the
+/// number of a list is no part of it.
+fn sentence(goal: &str) -> (String, &str) {
+    let goal = goal.trim();
+    let (mut end, mut number, mut from) = (goal.len(), 0, 0);
+    while let Some(at) = goal[from..].find(char::is_whitespace).map(|i| from + i) {
+        let (before, after) = (&goal[..at], goal[at..].trim_start());
+        let gap = &goal[at..goal.len() - after.len()];
+        from = goal.len() - after.len();
+        let (lines, lower) = (gap.matches('\n').count(), before.to_ascii_lowercase());
+        let short = lower.strip_suffix("e.g.").or_else(|| lower.strip_suffix("i.e.")).is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let stop = before.ends_with(['.', '!', '?']);
+        let quoted = before.strip_suffix(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']).is_some_and(|b| b.ends_with(['.', '!', '?']));
+        let listed = before.strip_suffix(['.', ')']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let goes_on = lines == 0 || ((!stop || gap.starts_with([' ', '\t'])) && after.starts_with(char::is_lowercase));
+        if lines < 2 && listed && goes_on {
+            number = from;
+        } else if lines > 1 || (!short && (stop || quoted || !goes_on)) {
+            end = at;
+            break;
+        }
     }
-    let line = goal.lines().next().unwrap_or_default();
-    let ends = |&(i, c): &(usize, char)| {
-        let short = line[..i].to_ascii_lowercase();
-        matches!(c, '.' | '!' | '?') && line[i + 1..].starts_with(char::is_whitespace) && !short.ends_with("e.g") && !short.ends_with("i.e")
-    };
-    let end = line.char_indices().find(ends).map_or(line.len(), |(i, _)| i + 1);
-    (goal[..end].trim_end().trim_end_matches('.'), goal[end..].trim())
+    let title = goal[number..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    (title.trim_end_matches(['.', ' ']).to_owned(), goal[end..].trim())
 }
 
 pub fn first_sentence(goal: &str) -> String {
-    sentence(goal).0.to_owned()
+    sentence(goal).0
 }
 
 /// The task after its first sentence, cut at a word.
@@ -841,15 +850,18 @@ pub fn more_of(goal: &str, max: usize) -> String {
 
 /// The titles with no words that each one starts with: "Redesign, slice A" is "A".
 pub fn own_words(titles: Vec<String>) -> Vec<String> {
-    let Some(first) = titles.first().filter(|_| titles.len() > 1) else { return titles };
-    let same = titles.iter().map(|t| first.char_indices().zip(t.chars()).take_while(|((_, a), b)| a == b).map(|((i, a), _)| i + a.len_utf8()).last().unwrap_or(0)).min().unwrap_or(0);
-    let cut = first[..same].char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-    if titles.iter().any(|t| t.len() <= cut) { titles } else { titles.iter().map(|t| t[cut..].to_owned()).collect() }
+    let words: Vec<Vec<&str>> = titles.iter().map(|t| t.split_whitespace().collect()).collect();
+    let same = (0..).take_while(|&i| words.iter().all(|w| w.get(i).is_some() && w.get(i) == words[0].get(i))).take(4096).count();
+    if titles.len() < 2 || words.iter().any(|w| w.len() == same) {
+        return titles;
+    }
+    words.iter().map(|w| w[same..].join(" ")).collect()
 }
 
 /// The short name of a worker's task: the words before a colon, else the first sentence.
 pub fn task_title(instruction: &str) -> String {
-    let first = sentence(instruction.trim().trim_start_matches("Your part:")).0.trim_end_matches(':');
+    let first = sentence(instruction.trim().trim_start_matches("Your part:")).0;
+    let first = first.trim_end_matches(':');
     let name = first.split_once(": ").map(|(name, _)| name).filter(|n| (3..=60).contains(&n.chars().count()));
     name.unwrap_or(first).to_owned()
 }
@@ -877,7 +889,7 @@ pub fn age(at: Option<f64>, now: f64) -> String {
         0..60 => "now".into(),
         60..3600 => format!("{}m", n / 60),
         3600..86_400 => format!("{}h", n / 3600),
-        86_400..1_209_600 => format!("{}d", n / 86_400),
+        86_400..604_800 => format!("{}d", n / 86_400),
         _ => format!("{}w", n / 604_800),
     }
 }
@@ -1069,6 +1081,12 @@ pub fn header(h: &Value) -> Header {
     }
 }
 
+/// The usage of a task: the live one when the reply has it.
+fn usage<'a>(expert: &'a Value, task: &'a Value) -> Option<&'a Value> {
+    let live = expert.pointer("/economics/tasks").zip(task.get("id").and_then(Value::as_str)).and_then(|(tasks, id)| tasks.get(id));
+    live.or_else(|| task.get("usage"))
+}
+
 pub fn detail(v: &Value) -> Option<Detail> {
     if v.get("selection").is_none() || v.get("tasks").is_none() {
         return None;
@@ -1090,8 +1108,8 @@ pub fn detail(v: &Value) -> Option<Detail> {
                 instruction: s(t, "instruction"),
                 adapter: s(t, "adapter"),
                 model: opt_s(t, "model"),
-                tokens_in: t.pointer("/usage/tokens_in").and_then(Value::as_i64),
-                tokens_out: t.pointer("/usage/tokens_out").and_then(Value::as_i64),
+                tokens_in: usage(e, t).and_then(|u| u.get("tokens_in")?.as_i64()),
+                tokens_out: usage(e, t).and_then(|u| u.get("tokens_out")?.as_i64()),
                 instruction_truncated: t.get("instruction_truncated").and_then(Value::as_bool).unwrap_or(false),
                 created_at: opt_s(t, "created_at"),
                 updated_at: opt_s(t, "updated_at"),
@@ -1258,7 +1276,7 @@ pub fn job_model(e: &Expert) -> Option<String> {
             last = Some(a);
         }
     }
-    last.and_then(|a| a.model.clone())
+    last.and_then(|a| a.model.as_deref()).map(display_model)
 }
 
 fn rank(a: &Artifact) -> i32 {
@@ -1569,6 +1587,7 @@ mod tests {
         assert_eq!(more_of("One.\r\n.gitignore is next", 30), ".gitignore is next");
         assert_eq!((more_of("One. aa bb cc", 5), more_of("One. aa bb cc", 4)), ("aa bb\u{2026}".into(), "aa\u{2026}".into()));
         assert_eq!(["Is it old? Check.", "Use e.g. rg. Then stop.", "1. Fix it. Now."].map(first_sentence), ["Is it old?", "Use e.g. rg", "Fix it"]);
+        assert_eq!(["Fix the\nbug. Now.", "Say \"go.\" Then stop.", "Fix\n\nthe bug"].map(first_sentence), ["Fix the bug", "Say \"go.\"", "Fix"]);
         // No text is lost, and no cut is inside a character.
         let parts = ["a", " ", ".", "?", "\r\n", "e.g.", "\u{a0}", ":", "1."];
         for n in 0..parts.len().pow(5) {
@@ -1585,6 +1604,7 @@ mod tests {
         let words = |t: &[&str]| own_words(t.iter().map(|t| t.to_string()).collect());
         assert_eq!(words(&["Redesign, slice A", "Redesign, slice AB"]), ["A", "AB"]);
         assert_eq!(words(&["Same", "Same"]), ["Same", "Same"]);
+        assert_eq!(words(&["Fix bug", "Fix bug now"]), ["Fix bug", "Fix bug now"]);
         assert_eq!(words(&["Prüfe a", "Prüfe"]), ["Prüfe a", "Prüfe"]);
         assert_eq!(job_end("complete", Some(7), Some(10), true), (Ended::Partial, "7 of 10 done".into()));
         assert_eq!(job_end("completed", None, None, false), (Ended::Done, String::new()));

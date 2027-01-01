@@ -136,7 +136,7 @@ fn workers(e: &Expert, d: &Detail, job: &Job) -> Vec<Worker> {
     e.tasks
         .iter()
         .map(|t: &Task| {
-            let status = d.task_status.iter().find(|(id, _)| *id == t.id).map(|(_, s)| s.clone()).unwrap_or_else(|| d.lifecycle.clone().unwrap_or_else(|| job.status.clone()));
+            let status = d.task_status.iter().find(|(id, _)| *id == t.id).map(|(_, s)| s.clone()).unwrap_or_else(|| d.lifecycle.clone().filter(|_| !terminal(&job.status)).unwrap_or_else(|| job.status.clone()));
             let route = routes.iter().find(|(k, _)| *k == t.id).map(|(_, a)| a);
             let model = data::worker_model(t, route);
             let routed = route.and_then(|r| r.model.as_deref()).is_some_and(|m| !m.trim().is_empty() && !data::engine_stamp(m));
