@@ -56,6 +56,15 @@ def test_a_view_that_is_too_large_keeps_the_newest_record_of_each_worker():
     size = lambda value: len(json.dumps(value))
     job_expert.fit(projected, 0, size)
     assert projected["artifacts"] == artifacts and projected["kind"] == "available"
+    # The models that a route refused go first, then run records, then what a worker found.
+    route = dict(id="r", task_id="t1", type="routing", text="", rejected=["x" * 100] * 9)
+    claims = [dict(id=str(n), task_id="t1", type=kind, text="") for n, kind in enumerate(["finding", "verification", "risk", "verification"])]
+    large = dict(projected, artifacts=[route, *claims], quality="degraded")
+    job_expert.fit(large, -900, size)
+    assert large["artifacts"] == [dict(route, rejected=[]), *claims]
+    job_expert.fit(large, -1, size)
+    assert [a["id"] for a in large["artifacts"]] == ["r", "0", "2", "3"]
+    assert large["quality"] == "degraded"
     job_expert.fit(projected, -20 * size(artifacts[0]), size)
     left = {a["id"] for a in projected["artifacts"]}
     assert {f"{t}-{n}" for t in range(10) for n in (0, 3)} <= left < {a["id"] for a in artifacts}

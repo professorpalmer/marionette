@@ -1,0 +1,61 @@
+# rune-render-fx from anomalyco/rune at rev ec7aade8c856af229a291162ddd38b85c564b8e7, see VENDORED.md.
+[package]
+name = "rune-render-fx"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+description = "Offscreen layer compositor, backdrop blur, Gaussian layer blur, effect-backdrop batching, and background effect-pipeline prewarming for Rune."
+
+[lib]
+doctest = false
+
+[features]
+default = ["dx12-backend", "media", "metal-backend", "metal-wgsl-compiler", "sksl", "uber-shaders", "wgsl-compiler", "rune-render-core/default", "rune-gpu/effects-shaders"]
+alloc-sites = ["procwatch/alloc-sites", "rune-gpu/test-gpu-counters", "rune-render-core/alloc-sites"]
+frame-profile = ["rune-render-core/frame-profile"]
+gles = ["rune-render-core/gles"]
+media = ["rune-render-core/media"]
+metal-backend = ["rune-gpu/metal-backend", "rune-render-core/metal-backend"]
+direct-metal = ["metal-backend", "rune-render-core/direct-metal"]
+dx12-backend = ["rune-gpu/dx12-backend", "rune-render-core/dx12-backend"]
+direct-dx12 = ["dx12-backend", "rune-gpu/direct-dx12", "rune-render-core/direct-dx12"]
+direct-vulkan = ["rune-render-core/direct-vulkan"]
+uber-shaders = ["rune-gpu/effects-shaders", "rune-gpu/uber-shaders", "rune-render-core/uber-shaders"]
+sksl = ["dep:rune-wgsl", "wgsl-compiler"]
+wgsl-compiler = ["rune-gpu/wgsl-compiler", "rune-render-core/wgsl-compiler"]
+metal-wgsl-compiler = ["wgsl-compiler", "rune-gpu/metal-wgsl-compiler", "rune-render-core/metal-wgsl-compiler"]
+test-gpu-counters = ["rune-gpu/test-gpu-counters", "rune-render-core/test-gpu-counters"]
+test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render-core/test-gpu-noop"]
+test-hooks = ["rune-paint/test-hooks", "rune-render-core/test-hooks", "sksl", "uber-shaders", "wgsl-compiler"]
+webgl = ["rune-render-core/webgl"]
+wgpu-metal-fallback = ["rune-render-core/wgpu-metal-fallback"]
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["min_const_generics"] }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-alloc = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+rune-image = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+rune-motion = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-paint = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-present = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+rune-staging = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false, features = ["sksl"], optional = true }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+
+[dev-dependencies]
+rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false, features = ["test-hooks"] }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false, features = ["embedded-fonts", "icons"] }
+
+[lints.rust]
+# Upstream builds all features in one workspace. With ours, some items have no user.
+dead_code = "allow"
+unused_imports = "allow"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rune_wasm_split)', 'cfg(rune_strip_panics)'] }

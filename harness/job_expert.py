@@ -270,9 +270,14 @@ def project(job, tasks, artifacts, coverage, *, registry=(), compaction=None):
 
 def fit(projected, spare, size):
     """Drop records until ``spare`` is not negative. The route and the newest record of
-    each worker go last: the view shows these two for a worker."""
+    each worker go last, and before them the findings: the view shows these for a worker."""
     if spare >= 0:
         return
+    # The models that a route did not take are most of its size, and no view reads them.
+    for record in projected['artifacts']:
+        if record.get('rejected'):
+            spare += size(record['rejected']) - size([])
+            record['rejected'] = []
     keep, seen = set(), set()
     for record in reversed(projected['artifacts']):
         slot = (record['task_id'], record['type'] == 'routing')
@@ -280,7 +285,8 @@ def fit(projected, spare, size):
             seen.add(slot)
             keep.add(record['id'])
     dropped = set()
-    for record in sorted(projected['artifacts'], key=lambda r: r['id'] in keep):
+    claims = ('finding', 'risk', 'decision')
+    for record in sorted(projected['artifacts'], key=lambda r: (r['id'] in keep, r['type'] in claims)):
         if spare >= 0:
             break
         dropped.add(record['id'])
@@ -290,4 +296,5 @@ def fit(projected, spare, size):
         if usage.get('source_artifact_id') in dropped:
             usage['source_artifact_id'] = None
     projected['coverage']['artifacts'] = 'partial'
-    projected.update(kind='partial', reason='response_budget', quality='unverified')
+    projected.update(kind='partial', reason='response_budget',
+                     quality='degraded' if projected['quality'] == 'degraded' else 'unverified')

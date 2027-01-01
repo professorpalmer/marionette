@@ -45,7 +45,7 @@ MEMBERSHIP_IDS = 200
 # The selected detail names each worker of the job. These bounds keep a job with a
 # very large record list from an endless reply, they do not limit a swarm.
 DETAIL_BYTES = 16 * 1024 * 1024
-EXPERT_BYTES = 49152
+EXPERT_BYTES = 131072
 EXPERT_BYTES_FOR_EACH_WORKER = 4096
 
 

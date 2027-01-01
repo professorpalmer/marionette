@@ -279,6 +279,10 @@ pub struct Job {
     pub selection: Option<Value>,
     /// The native `created_at` (seconds, as React keeps it).
     pub created_at: Option<f64>,
+    /// The time of the last change of a native job (seconds). For a job that ended, its end.
+    pub ended_at: Option<f64>,
+    /// The number of workers that the list names (`task_count`).
+    pub workers: Option<i64>,
     /// A native job: the PM selection of its `canonical` ref (`canonicalExpertSelection`).
     pub canonical: Option<Value>,
     /// A PM job: the ids of the native rows that it replaces (`canonical_aliases`).
@@ -612,6 +616,7 @@ pub fn lists(shell: &Shell, view: &View) -> Lists {
                 session_id: owner,
                 cross_project: view.sources.iter().find(|x| x.state_id == state_id).is_some_and(|x| x.cross_project),
                 selection: Some(sel.clone()),
+                workers: row.get("task_count").and_then(Value::as_i64),
                 ..Default::default()
             },
             obs,
@@ -645,6 +650,7 @@ pub fn lists(shell: &Shell, view: &View) -> Lists {
                 job_kind: kind,
                 adapter: display.map(|d| s(d, "adapter")).unwrap_or_default(),
                 created_at: row.get("created_at").and_then(Value::as_f64),
+                ended_at: row.get("updated_at").and_then(Value::as_f64),
                 canonical: canonical.map(|c| canonical_selection(&c, &view.repo)),
                 wave: row.get("parent_ref").map(|p| s(p, "job_id")).filter(|p| p.starts_with("local-wave-")).unwrap_or_default(),
                 wave_title: display.map(|d| s(d, "goal_preview")).filter(|_| id.starts_with("local-wave-")).unwrap_or_default(),
@@ -662,6 +668,10 @@ pub fn lists(shell: &Shell, view: &View) -> Lists {
     for (job, obs) in pm.iter_mut() {
         let aliases: Vec<&LocalRow> = locals.iter().filter(|l| replaced(l, obs)).collect();
         job.aliases = aliases.iter().map(|l| l.job.id.clone()).collect();
+        // The list of PM jobs has no time. The native row has it, so the job keeps its place
+        // when its header arrives.
+        job.created_at = aliases.iter().find_map(|l| l.job.created_at);
+        job.ended_at = aliases.iter().find_map(|l| l.job.ended_at);
         if obs.stale
             && has(PM_ACTIVE, &job.status)
             && let Some(live) = aliases.iter().find(|l| l.fresh)
@@ -755,6 +765,155 @@ pub fn wave_outcome(workers: &[&Job]) -> String {
     parts.join(", ")
 }
 
+/// How a swarm ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ended {
+    Done,
+    Partial,
+    Stopped,
+    Failed,
+}
+
+/// The end of a job or of a worker, and its word. A plain success has no word.
+pub fn job_end(status: &str, done: Option<i64>, workers: Option<i64>, degraded: bool) -> (Ended, String) {
+    if has(SUCCEEDED, status) {
+        return match (done, workers) {
+            (Some(d), Some(w)) if d < w => (Ended::Partial, format!("{d} of {w} done")),
+            _ if degraded => (Ended::Partial, "Check failed".into()),
+            _ => (Ended::Done, String::new()),
+        };
+    }
+    match status {
+        "partial" => (Ended::Partial, "Partly done".into()),
+        "cancelled" => (Ended::Stopped, "Stopped".into()),
+        "timeout" | "timed_out" => (Ended::Failed, "Timed out".into()),
+        "truncated" | "interrupted" => (Ended::Failed, "Cut off".into()),
+        _ => (Ended::Failed, "Failed".into()),
+    }
+}
+
+/// The end of a `run_parallel` call.
+pub fn wave_end(workers: &[&Job]) -> (Ended, String) {
+    let done = workers.iter().filter(|w| has(SUCCEEDED, &w.status)).count();
+    if done == workers.len() {
+        (Ended::Done, String::new())
+    } else if done > 0 {
+        (Ended::Partial, format!("{done} of {} done", workers.len()))
+    } else if workers.iter().any(|w| w.status == "partial") {
+        (Ended::Partial, "Partly done".into())
+    } else if wave_failures(workers) == 0 {
+        (Ended::Stopped, "Stopped".into())
+    } else {
+        (Ended::Failed, "Failed".into())
+    }
+}
+
+/// The first sentence of a task and the text after it, by the rule of `task_title` of the backend:
+/// "e.g." and "i.e." end nothing, a line that goes on in lower case is one sentence, and the
+/// number of a list is no part of it.
+fn sentence(goal: &str) -> (String, &str) {
+    let goal = goal.trim();
+    let (mut end, mut number, mut from) = (goal.len(), 0, 0);
+    while let Some(at) = goal[from..].find(char::is_whitespace).map(|i| from + i) {
+        let (before, after) = (&goal[..at], goal[at..].trim_start());
+        let gap = &goal[at..goal.len() - after.len()];
+        from = goal.len() - after.len();
+        let (lines, lower) = (gap.matches('\n').count(), before.to_ascii_lowercase());
+        let short = lower.strip_suffix("e.g.").or_else(|| lower.strip_suffix("i.e.")).is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+        let stop = before.ends_with(['.', '!', '?']);
+        let quoted = before.strip_suffix(['"', '\'', '\u{201d}', '\u{2019}', ')', ']']).is_some_and(|b| b.ends_with(['.', '!', '?']));
+        let listed = before.strip_suffix(['.', ')']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let goes_on = lines == 0 || ((!stop || gap.starts_with([' ', '\t'])) && after.starts_with(char::is_lowercase));
+        if lines < 2 && listed && goes_on {
+            number = from;
+        } else if lines > 1 || (!short && (stop || quoted || !goes_on)) {
+            end = at;
+            break;
+        }
+    }
+    let title = goal[number..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    (title.trim_end_matches(['.', ' ']).to_owned(), goal[end..].trim())
+}
+
+pub fn first_sentence(goal: &str) -> String {
+    sentence(goal).0
+}
+
+/// The task after its first sentence, cut at a word.
+pub fn more_of(goal: &str, max: usize) -> String {
+    let rest = sentence(goal).1;
+    let Some((cut, next)) = rest.char_indices().nth(max) else { return rest.to_owned() };
+    // With the next character: a word that ends at the limit stays.
+    let end = rest[..cut + next.len_utf8()].rfind(char::is_whitespace).unwrap_or(cut);
+    format!("{}\u{2026}", rest[..end].trim_end().trim_end_matches([',', '.', ':', ';']))
+}
+
+/// The titles with no words that each one starts with: "Redesign, slice A" is "A".
+pub fn own_words(titles: Vec<String>) -> Vec<String> {
+    let words: Vec<Vec<&str>> = titles.iter().map(|t| t.split_whitespace().collect()).collect();
+    let same = (0..).take_while(|&i| words.iter().all(|w| w.get(i).is_some() && w.get(i) == words[0].get(i))).take(4096).count();
+    if titles.len() < 2 || words.iter().any(|w| w.len() == same) {
+        return titles;
+    }
+    words.iter().map(|w| w[same..].join(" ")).collect()
+}
+
+/// The short name of a worker's task: the words before a colon, else the first sentence.
+pub fn task_title(instruction: &str) -> String {
+    let first = sentence(instruction.trim().trim_start_matches("Your part:")).0;
+    let first = first.trim_end_matches(':');
+    let name = first.split_once(": ").map(|(name, _)| name).filter(|n| (3..=60).contains(&n.chars().count()));
+    name.unwrap_or(first).to_owned()
+}
+
+/// "45s", "3m 9s", "1h 4m" between two times in milliseconds.
+pub fn span(from: Option<f64>, to: Option<f64>) -> Option<String> {
+    let secs = ((to? - from?) / 1000.0).floor();
+    if !(0.0..8.64e6).contains(&secs) {
+        return None;
+    }
+    let n = secs as i64;
+    Some(match n {
+        0..60 => format!("{n}s"),
+        60..3600 if n % 60 == 0 => format!("{}m", n / 60),
+        60..3600 => format!("{}m {}s", n / 60, n % 60),
+        _ => format!("{}h {}m", n / 3600, n % 3600 / 60),
+    })
+}
+
+/// "now", "5m", "3h", "2d", "3w": the age of a time in milliseconds. `now` is in seconds.
+pub fn age(at: Option<f64>, now: f64) -> String {
+    let Some(at) = at else { return String::new() };
+    let n = (now - at / 1000.0).max(0.0) as i64;
+    match n {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", n / 60),
+        3600..86_400 => format!("{}h", n / 3600),
+        86_400..604_800 => format!("{}d", n / 86_400),
+        _ => format!("{}w", n / 604_800),
+    }
+}
+
+/// "820", "349K", "2.6M".
+pub fn short(n: i64) -> String {
+    match n {
+        ..1000 => n.to_string(),
+        1000..999_500 => format!("{}K", (n as f64 / 1e3).round()),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// A stored failure code as words: "provider_rate_limited" is "Provider rate limited".
+pub fn plain_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    if reason.contains(char::is_whitespace) {
+        return reason.to_owned();
+    }
+    let words = reason.split(['_', '-', ':']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut chars = words.chars();
+    chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
 /// `followCanonicalExpansion`: an expanded native row stays expanded as the canonical PM row
 /// that replaced it. The list keeps its last 8 keys. `None` when nothing moves.
 pub fn follow_expansion(expanded: &[String], jobs: &[Job]) -> Option<Vec<String>> {
@@ -831,6 +990,7 @@ pub struct Detail {
 #[derive(Clone, Debug, Default)]
 pub struct Header {
     pub created_at: Option<String>,
+    pub completed_at: Option<String>,
     pub model: Option<String>,
     pub model_provenance: Option<String>,
     pub quality: Option<String>,
@@ -856,6 +1016,8 @@ pub struct Task {
     pub tokens_out: Option<i64>,
     /// `instruction_truncated`: the source supplied a partial instruction.
     pub instruction_truncated: bool,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -904,6 +1066,7 @@ pub fn header(h: &Value) -> Header {
     let live = usage.is_some();
     Header {
         created_at: opt_s(h, "created_at"),
+        completed_at: opt_s(h, "completed_at"),
         model: opt_s(h, "model"),
         model_provenance: opt_s(h, "model_provenance"),
         quality: opt_s(h, "quality"),
@@ -916,6 +1079,12 @@ pub fn header(h: &Value) -> Header {
         cost_partial: live && h.pointer("/cost/complete").and_then(Value::as_bool) != Some(true),
         raw: h.clone(),
     }
+}
+
+/// The usage of a task: the live one when the reply has it.
+fn usage<'a>(expert: &'a Value, task: &'a Value) -> Option<&'a Value> {
+    let live = expert.pointer("/economics/tasks").zip(task.get("id").and_then(Value::as_str)).and_then(|(tasks, id)| tasks.get(id));
+    live.or_else(|| task.get("usage"))
 }
 
 pub fn detail(v: &Value) -> Option<Detail> {
@@ -939,9 +1108,11 @@ pub fn detail(v: &Value) -> Option<Detail> {
                 instruction: s(t, "instruction"),
                 adapter: s(t, "adapter"),
                 model: opt_s(t, "model"),
-                tokens_in: t.pointer("/usage/tokens_in").and_then(Value::as_i64),
-                tokens_out: t.pointer("/usage/tokens_out").and_then(Value::as_i64),
+                tokens_in: usage(e, t).and_then(|u| u.get("tokens_in")?.as_i64()),
+                tokens_out: usage(e, t).and_then(|u| u.get("tokens_out")?.as_i64()),
                 instruction_truncated: t.get("instruction_truncated").and_then(Value::as_bool).unwrap_or(false),
+                created_at: opt_s(t, "created_at"),
+                updated_at: opt_s(t, "updated_at"),
             })
             .collect(),
         artifacts: e
@@ -1088,7 +1259,7 @@ pub fn header_model(h: Option<&Header>) -> Option<String> {
     let h = h?;
     let model = h.model.clone()?;
     let prov = h.model_provenance.as_deref()?;
-    (prov != "unknown" && !engine_stamp(&model)).then_some(model)
+    (prov != "unknown" && !engine_stamp(&model)).then(|| display_model(&model))
 }
 
 /// `expertJobModel`: the final unscoped route of a zero-worker job.
@@ -1105,7 +1276,7 @@ pub fn job_model(e: &Expert) -> Option<String> {
             last = Some(a);
         }
     }
-    last.and_then(|a| a.model.clone())
+    last.and_then(|a| a.model.as_deref()).map(display_model)
 }
 
 fn rank(a: &Artifact) -> i32 {
@@ -1404,6 +1575,50 @@ mod tests {
             Lists::Ready { jobs, .. } => jobs,
             _ => panic!("lists not ready"),
         }
+    }
+
+    #[test]
+    fn a_swarm_that_ended_reads_as_one_short_line() {
+        let goal = "Review the site (docs/). Each worker reads one page. Report three findings.";
+        assert_eq!(first_sentence(goal), "Review the site (docs/)");
+        assert_eq!(more_of(goal, 400), "Each worker reads one page. Report three findings.");
+        assert_eq!(more_of(goal, 30), "Each worker reads one page\u{2026}");
+        assert_eq!(more_of("One task.", 30), "");
+        assert_eq!(more_of("One.\r\n.gitignore is next", 30), ".gitignore is next");
+        assert_eq!((more_of("One. aa bb cc", 5), more_of("One. aa bb cc", 4)), ("aa bb\u{2026}".into(), "aa\u{2026}".into()));
+        assert_eq!(["Is it old? Check.", "Use e.g. rg. Then stop.", "1. Fix it. Now."].map(first_sentence), ["Is it old?", "Use e.g. rg", "Fix it"]);
+        assert_eq!(["Fix the\nbug. Now.", "Say \"go.\" Then stop.", "Fix\n\nthe bug"].map(first_sentence), ["Fix the bug", "Say \"go.\"", "Fix"]);
+        // No text is lost, and no cut is inside a character.
+        let parts = ["a", " ", ".", "?", "\r\n", "e.g.", "\u{a0}", ":", "1."];
+        for n in 0..parts.len().pow(5) {
+            let t: String = (0..5).map(|k| parts[n / parts.len().pow(k) % parts.len()]).collect();
+            let words = |t: &str| t.chars().filter(|c| c.is_alphabetic() || *c == '?').collect::<String>();
+            assert_eq!(words(&format!("{}{}", first_sentence(&t), more_of(&t, 99))), words(&t), "{t:?}");
+            let (a, b) = t.split_at(t.char_indices().nth(t.chars().count() / 2).map_or(0, |(i, _)| i));
+            assert!(more_of(&t, 2).chars().count() <= 3 && task_title(&t).len() <= t.len());
+            assert_eq!(own_words(vec![a.to_owned(), b.to_owned()]).len(), 2);
+        }
+        assert_eq!(task_title("Your part: Shop page: review src/shop.tsx. Be short."), "Shop page");
+        assert_eq!(task_title("Your part: Shop page:\nReview it."), "Shop page");
+        assert_eq!(task_title("Find each caller of run().\nThen stop."), "Find each caller of run()");
+        let words = |t: &[&str]| own_words(t.iter().map(|t| t.to_string()).collect());
+        assert_eq!(words(&["Redesign, slice A", "Redesign, slice AB"]), ["A", "AB"]);
+        assert_eq!(words(&["Same", "Same"]), ["Same", "Same"]);
+        assert_eq!(words(&["Fix bug", "Fix bug now"]), ["Fix bug", "Fix bug now"]);
+        assert_eq!(words(&["Prüfe a", "Prüfe"]), ["Prüfe a", "Prüfe"]);
+        assert_eq!(job_end("complete", Some(7), Some(10), true), (Ended::Partial, "7 of 10 done".into()));
+        assert_eq!(job_end("completed", None, None, false), (Ended::Done, String::new()));
+        let job = |status: &str| Job { status: status.into(), ..Default::default() };
+        let (done, failed, stopped) = (job("completed"), job("failed"), job("cancelled"));
+        assert_eq!(wave_end(&[&done, &failed, &stopped]), (Ended::Partial, "1 of 3 done".into()));
+        assert_eq!(wave_end(&[&failed, &stopped]).0, Ended::Failed);
+        assert_eq!(wave_end(&[&stopped]).0, Ended::Stopped);
+        assert_eq!(wave_end(&[&job("partial"), &failed]).1, "Partly done");
+        assert_eq!([0.4, 60.0, 189.0, 3840.0].map(|t| span(Some(1000.0), Some(1000.0 + t * 1000.0)).unwrap()), ["0s", "1m", "3m 9s", "1h 4m"]);
+        assert_eq!(span(Some(2000.0), Some(1000.0)), None);
+        assert_eq!([5.0, 300.0, 7300.0, 200_000.0].map(|t| age(Some(1e12), 1e9 + t)), ["now", "5m", "2h", "2d"]);
+        assert_eq!([820, 349_400, 999_600, 2_564_819].map(short), ["820", "349K", "1.0M", "2.6M"]);
+        assert_eq!(plain_reason("http_status:400"), "Http status 400");
     }
 
     #[test]

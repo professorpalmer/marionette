@@ -108,6 +108,18 @@ def encoded(value):
     return json.dumps(value).encode('utf-8')
 
 
+def failure_reason(row):
+    """Why a worker failed, from its last error record, without the notes on its folders."""
+    if row.get('status') != 'failed' or not isinstance(row.get('artifacts'), list):
+        return None
+    for record in reversed(row['artifacts'][-MAX_SCAN:]):
+        if isinstance(record, dict) and record.get('type') == 'error':
+            # "agentic_no_diff: require_diff: the task ... Worker produced ..." keeps the words only.
+            reason = re.sub(r'^(?:\[provenance\] )?(?:[a-z]+(?:_[a-z]+)+: )*', '', text(record.get('headline'), 2048).strip())
+            return re.split(r'(?:^|\. )(?:Worker produced|worktree diff could|Analysis left)|; mode=', reason)[0].strip() or None
+    return None
+
+
 def selected_context(row, kind):
     """Only exact owner scalars; never materialize tasks or provider payloads."""
     def bounded(value, limit):
@@ -122,6 +134,7 @@ def selected_context(row, kind):
     source = 'command_preview' if command else 'goal'
     request = bounded(row.get(source), 2048)
     return dict(source=source, request=request, cwd=bounded(row.get('cwd'), 512),
+                failure=bounded(failure_reason(row), 400),
                 omission='request_unavailable' if request is None else
                          'raw_command_not_retained' if command else 'none')
 

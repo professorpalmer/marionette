@@ -51,10 +51,16 @@ fn terminal(status: &str) -> bool {
 }
 
 /// One worker of the roster (`WorkerFact`).
-struct Worker {
-    id: String,
+pub(crate) struct Worker {
+    pub(crate) id: String,
     name: String,
-    status: String,
+    /// "4" of the role "task-04", else empty.
+    pub(crate) number: String,
+    /// The short name of its task.
+    pub(crate) title: String,
+    /// The time that it worked.
+    pub(crate) span: String,
+    pub(crate) status: String,
     model: Option<String>,
     source: String,
     kind: &'static str,
@@ -64,7 +70,26 @@ struct Worker {
     route_detail: Option<String>,
     has_route: bool,
     evidence: Option<data::Artifact>,
-    quality: &'static str,
+    pub(crate) quality: &'static str,
+}
+
+fn short_title(role: &str, adapter: &str, instruction: &str) -> String {
+    Some(data::task_title(instruction)).filter(|t| !t.is_empty()).unwrap_or_else(|| role_name(role, adapter))
+}
+
+fn number(role: &str) -> String {
+    role.split_whitespace().next().and_then(|r| r.strip_prefix("task-")).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u32>().ok()).map(|n| n.to_string()).unwrap_or_default()
+}
+
+/// The workers of a job that ended, from the PM detail, else from the native record.
+pub(crate) fn ended_workers<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, detail: Option<&Detail>) -> Vec<Worker> {
+    if let Some((d, e)) = detail.and_then(|d| Some((d, d.current_expert().filter(|e| !e.tasks.is_empty())?))) {
+        return workers(e, d, job);
+    }
+    let Some(native) = view.filter(|_| job.local).map(|v| native::read(s.shell(), v, job)) else { return Vec::new() };
+    let tasks = native.tasks.as_ref().map(native::tasks).unwrap_or_default();
+    let routes = native.routing.as_ref().map(native::routes).unwrap_or_default();
+    native_workers(&tasks, &routes, None)
 }
 
 /// A worker of a task list has a number for a role ("task-07"). Its task is the first line of
@@ -81,7 +106,7 @@ fn worker_name(role: &str, adapter: &str, instruction: &str) -> String {
 }
 
 /// The status that a row shows. A worker that ended and covered a part of its task is "partial".
-fn shown_status(w: &Worker) -> &str {
+pub(crate) fn shown_status(w: &Worker) -> &str {
     if w.quality == "partial" && matches!(w.status.as_str(), "complete" | "completed" | "done") { "partial" } else { &w.status }
 }
 
@@ -111,7 +136,7 @@ fn workers(e: &Expert, d: &Detail, job: &Job) -> Vec<Worker> {
     e.tasks
         .iter()
         .map(|t: &Task| {
-            let status = d.task_status.iter().find(|(id, _)| *id == t.id).map(|(_, s)| s.clone()).unwrap_or_else(|| d.lifecycle.clone().unwrap_or_else(|| job.status.clone()));
+            let status = d.task_status.iter().find(|(id, _)| *id == t.id).map(|(_, s)| s.clone()).unwrap_or_else(|| d.lifecycle.clone().filter(|_| !terminal(&job.status)).unwrap_or_else(|| job.status.clone()));
             let route = routes.iter().find(|(k, _)| *k == t.id).map(|(_, a)| a);
             let model = data::worker_model(t, route);
             let routed = route.and_then(|r| r.model.as_deref()).is_some_and(|m| !m.trim().is_empty() && !data::engine_stamp(m));
@@ -131,6 +156,12 @@ fn workers(e: &Expert, d: &Detail, job: &Job) -> Vec<Worker> {
             Worker {
                 id: t.id.clone(),
                 name: worker_name(&t.role, &t.adapter, &t.instruction),
+                number: number(&t.role),
+                title: short_title(&t.role, &t.adapter, &t.instruction),
+                span: {
+                    let at = |t: &Option<String>| t.as_deref().and_then(data::parse_time);
+                    data::span(at(&t.created_at), at(&t.updated_at)).unwrap_or_default()
+                },
                 status: status.clone(),
                 model: model.clone().or_else(|| pending.then(|| "routing…".to_owned())),
                 source: if routed {
@@ -195,6 +226,9 @@ fn native_workers(tasks: &[native::Task], routes: &[(String, native::Route)], he
             Worker {
                 id: format!("native:{}", t.task_id.clone().unwrap_or_else(|| i.to_string())),
                 name: worker_name(&t.role, &t.adapter, &t.instruction),
+                number: number(&t.role),
+                title: short_title(&t.role, &t.adapter, &t.instruction),
+                span: String::new(),
                 status: if t.status.is_empty() { "unknown".into() } else { t.status.clone() },
                 model,
                 source: source.into(),
@@ -904,35 +938,7 @@ fn inspector<S: ShellHost>(s: &S, job: &Job, w: &Worker, r: &Roster) -> El {
         }
         None => row().key("jobs-insp-evidence").grow(1.0).child(dd("No matched evidence recorded.".into())),
     };
-    let open = local(s, &job_local_key(job, INSTRUCTION)).and_then(Value::as_str) == Some(w.id.as_str());
-    let (key, id) = (job_local_key(job, INSTRUCTION), w.id.clone());
-    let copy_key = job_local_key(job, COPY_STATE);
-    let mut instr = col()
-        .key("jobs-insp-instruction")
-        .w_full()
-        .mt(10.0)
-        .pt(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], edge)
-        .border_layout()
-        .child(
-            row()
-                .key("jobs-insp-instruction-summary")
-                .role("button")
-                .focusable(true)
-                .cursor(rune::Cursor::Pointer)
-                .gap(4.0)
-                .center_y()
-                .on_press(move |s: &mut S, _tx: &mut Tx| {
-                    set(s, &key, if open { Value::Null } else { json!(id) });
-                    // React mounts `WorkerInstruction` again, so its copy state starts at idle.
-                    set(s, &copy_key, Value::Null);
-                })
-                .child(icon(if open { &DISCLOSURE_OPEN } else { &DISCLOSURE }, 7.0).key("jobs-insp-instruction-tri").color(c.muted))
-                .child(text("Instruction").key("jobs-insp-instruction-text").font(sans(10.0, 560.0, rem(1.0))).color(c.muted).single_line()),
-        );
-    if open {
-        instr = instr.child(instruction::<S>(s, job, w));
-    }
+    let instr = instruction_fold::<S>(s, job, w).mt(10.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], edge).border_layout();
     let mut out = col()
         .key("jobs-insp-worker")
         .w_full()
@@ -989,6 +995,37 @@ fn inspector<S: ShellHost>(s: &S, job: &Job, w: &Worker, r: &Roster) -> El {
         );
     }
     out
+}
+
+/// The line "Instruction", which opens to the whole task of the worker.
+pub(crate) fn instruction_fold<S: ShellHost>(s: &S, job: &Job, w: &Worker) -> El {
+    let c = colors();
+    let open = local(s, &job_local_key(job, INSTRUCTION)).and_then(Value::as_str) == Some(w.id.as_str());
+    let (key, id) = (job_local_key(job, INSTRUCTION), w.id.clone());
+    let copy_key = job_local_key(job, COPY_STATE);
+    let mut instr = col()
+        .key("jobs-insp-instruction")
+        .w_full()
+        .child(
+            row()
+                .key("jobs-insp-instruction-summary")
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .gap(4.0)
+                .center_y()
+                .on_press(move |s: &mut S, _tx: &mut Tx| {
+                    set(s, &key, if open { Value::Null } else { json!(id) });
+                    // React mounts `WorkerInstruction` again, so its copy state starts at idle.
+                    set(s, &copy_key, Value::Null);
+                })
+                .child(icon(if open { &DISCLOSURE_OPEN } else { &DISCLOSURE }, 7.0).key("jobs-insp-instruction-tri").color(c.muted))
+                .child(text("Instruction").key("jobs-insp-instruction-text").font(sans(10.0, 560.0, rem(1.0))).color(c.muted).single_line()),
+        );
+    if open {
+        instr = instr.child(instruction::<S>(s, job, w));
+    }
+    instr
 }
 
 /// `WorkerInstruction`: the "Task brief" bar with Copy, the text, and the partial note.

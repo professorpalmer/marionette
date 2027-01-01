@@ -76,6 +76,8 @@ pub struct Lane {
     pub summary: Option<Summary>,
     pub rows: Vec<Value>,
     pub missing: Vec<String>,
+    /// Why the worker failed (`selected_context.failure`), or nothing.
+    pub failure: String,
 }
 
 /// `parseLocalDetail` (the checks that change what the view shows): the lane name, the job and
@@ -94,6 +96,7 @@ pub fn lane(v: &Value, want: &str, job_id: &str) -> Option<Lane> {
         summary: v.get("summary").and_then(summary),
         rows: v.get("rows").and_then(Value::as_array).cloned().unwrap_or_default(),
         missing: v.get("missing").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        failure: v.pointer("/selected_context/failure/text").and_then(Value::as_str).unwrap_or_default().to_owned(),
     })
 }
 
