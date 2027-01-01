@@ -215,10 +215,16 @@ mod tests {
             assert!(at.elapsed() < Duration::from_millis(800), "waited for the write of the old shell");
             std::thread::sleep(Duration::from_millis(2));
         }
-        // The late reply of the old shell is not the reply of the new one.
-        assert!(reply(&mut h));
-        assert!(h.shell.posted(WRITE).is_none());
-        assert!(reply(&mut h) && reply(&mut h));
+        // The late reply of the old shell is not the reply of the new one. The replies come in any
+        // order on a busy computer, so the old one is handled both first and last here.
+        let mut replies: Vec<_> = (0..3).map(|_| h.evs.recv_timeout(Duration::from_secs(20)).unwrap()).collect();
+        replies.sort_by_key(|e| !matches!(e, Ev::TerminalPosted(Some(pty), ..) if pty == "old"));
+        for (n, e) in replies.into_iter().enumerate() {
+            let Ev::TerminalPosted(pty, path, res) = e else { panic!("not a reply of the terminal") };
+            posted(&mut h, pty.as_deref(), path, res);
+            assert!(n > 0 || h.shell.posted(WRITE).is_none());
+        }
+        posted(&mut h, Some("old"), WRITE.into(), Ok(json!({"id": "old"})));
         assert!(!h.shell.is_posting(CREATE));
         assert_eq!(h.shell.posted(WRITE).unwrap().as_ref().unwrap()["id"], "new");
     }
