@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # Vendored crates with their own lints (see VENDORED.md in each).
-exclude = ["vendor/terminal"]
+exclude = ["vendor/terminal", "vendor/rune-render-fx"]
 members = [
     "apps/desktop",
     "apps/speech",
@@ -116,6 +116,9 @@ mn-updater = { path = "features/updater" }
 # (vendor/terminal/VENDORED.md).
 [patch."https://github.com/anomalyco/opencode"]
 terminal = { path = "vendor/terminal" }
+
+[patch."https://github.com/anomalyco/rune"]
+rune-render-fx = { path = "vendor/rune-render-fx" }
 
 [profile.dev.package."*"]
 debug = false

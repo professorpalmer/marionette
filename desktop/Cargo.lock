@@ -2251,7 +2251,6 @@ dependencies = [
 [[package]]
 name = "rune-render-fx"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=ec7aade8c856af229a291162ddd38b85c564b8e7#ec7aade8c856af229a291162ddd38b85c564b8e7"
 dependencies = [
  "bytemuck",
  "procwatch",
