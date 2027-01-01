@@ -525,35 +525,21 @@ def get_codegraph_status(repo_path: str) -> str:
     if not os.path.isdir(repo_path):
         codegraph_status = "unsupported"
         return "unsupported"
-    # Self-heal: trust "indexing" while the indexer is alive OR while we are
-    # still in preflight/spawn (status=indexing but proc not assigned yet).
-    # Demoting that window to unsupported caused the LeftRail UNSUPPORTED flash.
     alive = codegraph_index_alive()
-    building = codegraph_building_repo if alive else None
-    if building == repo_path:
+    if alive and codegraph_building_repo == repo_path:
         return "indexing"
-    if building and codegraph_indexed(repo_path):
-        # Another folder gets its index.
-        return "ready"
-    if codegraph_status == "indexing":
-        if alive:
-            return "indexing"
-        if codegraph_indexed(repo_path):
-            codegraph_status = "ready"
-            return "ready"
-        # Proc handle present but dead => indexer exited without a DB.
-        if codegraph_index_proc is not None:
-            codegraph_status = "unsupported"
-            if not codegraph_status_reason:
-                codegraph_status_reason = "Indexer stopped before writing codegraph.db"
-            return "unsupported"
-        # No proc yet (preflight / about to spawn) -- stay indexing.
-        return "indexing"
-    if codegraph_status == "needs_scope" and not codegraph_indexed(repo_path):
-        return "needs_scope"
+    # An index answers, also while it or another folder is updated.
     if codegraph_indexed(repo_path):
-        codegraph_status = "ready"
+        if not alive:
+            codegraph_status = "ready"
         return "ready"
+    if codegraph_status == "indexing" and not alive and codegraph_index_proc is not None:
+        # The indexer ended without a DB.
+        codegraph_status = "unsupported"
+        if not codegraph_status_reason:
+            codegraph_status_reason = "Indexer stopped before writing codegraph.db"
+    if codegraph_status == "needs_scope":
+        return "needs_scope"
     # Confirmed failure with a reason sticks; bare default / empty-index does not.
     if codegraph_status == "unsupported" and codegraph_status_reason:
         return "unsupported"
