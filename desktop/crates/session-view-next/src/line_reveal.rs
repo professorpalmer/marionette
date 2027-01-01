@@ -265,20 +265,26 @@ impl Drip {
                 len
             }
         };
+        // Marionette: the last words can open a new line. The row is a streaming row for that
+        // step too, or the line lands at once in place of its soft growth. The next step ends it.
+        let landing = matches!(self.phase, DripPhase::Draining { .. }) && self.shown < len;
         let snapped = if target >= len && matches!(self.phase, DripPhase::Draining { .. } | DripPhase::Done) {
-            self.phase = DripPhase::Done;
+            if !landing {
+                self.phase = DripPhase::Done;
+            }
             len
         } else {
             snap_stream_slice(text, target).max(self.shown.min(len))
         };
         let shown_changed = snapped != self.shown;
         self.shown = snapped;
-        if self.shown >= len && !live {
+        if self.shown >= len && !live && !landing {
             self.phase = DripPhase::Done;
         }
         let next_wake = match self.phase {
             DripPhase::Streaming if self.cursor < len as f64 => Some(step_dt),
-            DripPhase::Draining { started_at, secs, .. } if self.shown < len => {
+            DripPhase::Draining { .. } if self.shown >= len => Some(step_dt),
+            DripPhase::Draining { started_at, secs, .. } => {
                 Some(step_dt.min((started_at + secs - now).max(0.0)))
             }
             _ => None,

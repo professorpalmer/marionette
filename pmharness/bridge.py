@@ -356,9 +356,9 @@ def _analysis_instruction(goal: str, repo_cwd: str, role: str,
             "before you run out of turns."
         )
         return (
-            f"{goal}{lens_line}{criteria_line}\n\nYou have a real Chrome browser "
-            f"(headed when the harness published PM_BROWSER_HEADED; otherwise "
-            f"headless). Use the browser tools to complete this: "
+            f"{goal}{lens_line}{criteria_line}\n\nYou have a real browser "
+            f"(a visible Chrome when the harness published PM_BROWSER_HEADED; "
+            f"otherwise one with no window). Use the browser tools to complete this: "
             f"browser_navigate(url) to open a page, then browser_snapshot() to "
             f"list interactable elements with @e-style refs, browser_get_text() "
             f"for the readable page text, and "

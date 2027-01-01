@@ -739,11 +739,11 @@ mod tests {
     #[test]
     fn a_turn_with_work_and_no_words_ends_in_a_footer() {
         let messages = model::parse_messages(&serde_json::json!({"data": [
-            {"id": "m0", "type": "user", "time": {"created": 1000}, "text": "go"},
-            {"id": "m1", "type": "assistant", "time": {"created": 2000, "completed": 9000}, "content": [
+            {"id": "wordless-m0", "type": "user", "time": {"created": 1000}, "text": "go"},
+            {"id": "wordless-m1", "type": "assistant", "time": {"created": 2000, "completed": 9000}, "content": [
                 {"type": "tool", "id": "c1", "name": "read", "state": {"status": "completed", "input": {"filePath": "a.rs"}}},
             ]},
-            {"id": "m2", "type": "user", "time": {"created": 10000}, "text": "next"},
+            {"id": "wordless-m2", "type": "user", "time": {"created": 10000}, "text": "next"},
         ]}));
         let t = Transcript::new(crate::fixture::SESSION_ID.to_owned(), messages);
         let rows = super::super::projection::rows(&crate::story::Host::default(), &t);

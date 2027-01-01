@@ -1497,6 +1497,7 @@ def dispatch_pilot_provider_call(
     history = getattr(session, "_history", ()) or ()
     if history and history[-1].get("source") == "goal_mode":
         sys_prompt += "\n\n" + history[-1]["content"]
+    session._open_steps = set()  # The model works now: each step before this call is over.
     # An image over the provider limit fails every later turn (HTTP 400) and
     # survives compaction in a pinned request row. Fit it before each call.
     try:

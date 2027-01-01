@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 mod branch;
 mod fork;
 mod status;
-pub use status::clear_unread;
+pub use status::{clear_unread, codegraph_waits};
 
 pub use status::{BLOCKED, lease_message};
 

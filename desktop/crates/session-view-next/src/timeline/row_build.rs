@@ -238,6 +238,9 @@ impl RowSpec {
             .children(plan.map(|plan| in_column("plan", plan)))
             .children(actions);
         let row = self.wrap_at(s, max_w, 0.0, col().w_full().pt(if body.trim().is_empty() { 0.0 } else { pt }).children(label.map(|l| in_column("label", l))).child(body_row));
+        // Marionette: the last words still run out after the model ends (`paced`). A new line in
+        // that time grows softly too, as in a live reply.
+        let row = if streaming && !self.streaming { row.streaming(true) } else { row };
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,

@@ -131,3 +131,42 @@ def test_stale_generation_cannot_refresh_new_owner_progress():
     assert session._busy_last_progress == before
     assert session._note_busy_progress(new_generation) is True
     session._release_busy(new_generation)
+
+
+def test_a_long_command_is_not_a_stuck_turn(monkeypatch):
+    """A quiet command of 11 minutes ended a healthy turn, and the app blamed the provider."""
+    from harness.conversation import ConvEvent
+
+    monkeypatch.delenv("HARNESS_TURN_DEADLINE_SECONDS", raising=False)
+    session = _session()
+    reaped = []
+
+    def silent_for(seconds):
+        session._busy_since = session._busy_last_progress = time.monotonic() - seconds
+        reaped.append(session._reap_stuck_turn())
+
+    def turn(*_args, **_kwargs):
+        yield ConvEvent("action_start", {"id": "a1", "kind": "run_command", "goal": "make"})
+        silent_for(3600)  # The longest time of a command.
+        # A message that comes now does not end the turn either.
+        assert list(session.send("hi"))[0].data["error"].startswith("session busy")
+        silent_for(3600 + 700)  # A step that never comes back does not hold the chat for ever.
+        yield ConvEvent("action_result", {"id": "a1", "status": "ok"})
+
+    monkeypatch.setattr(session, "_send_locked", turn)
+    events = list(session.send("go"))
+    assert reaped == [False, True]
+    assert events[-1].kind == "error" and events[-1].data["code"] == "turn_stuck"
+    row = session._display_transcript[-1]
+    assert (row["type"], row["data"]["error"]) == ("turn_terminal", events[-1].data["error"])
+
+    # With no step, the same silence is the model.
+    def waits_for_the_model(*_args, **_kwargs):
+        yield ConvEvent("action_start", {"id": "a1", "kind": "run_command", "goal": "make"})
+        yield ConvEvent("action_result", {"id": "a1", "status": "ok"})
+        silent_for(700)
+
+    reaped.clear()
+    monkeypatch.setattr(session, "_send_locked", waits_for_the_model)
+    list(session.send("go"))
+    assert reaped == [True]

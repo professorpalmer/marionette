@@ -33,6 +33,11 @@ codegraph_fail_until: dict = {}  # repo -> monotonic timestamp
 codegraph_index_proc = None  # tuple[str, Any] | None
 # The starts that did not reach the indexer process yet.
 codegraph_index_starting = 0
+# The folder whose index is made from nothing now. An update of an index that is
+# there is no "indexing": the old index answers until the new one is ready.
+codegraph_building_repo = None  # str | None
+# A folder with no index that was opened while the indexer ran for another one.
+codegraph_waiting_repo = None  # str | None
 INDEX_TIMEOUT_S = 1800
 _exit_kill_registered = False
 
@@ -255,22 +260,27 @@ def _owns_index(proc) -> bool:
         return bool(codegraph_index_proc and codegraph_index_proc[1] is proc)
 
 
-def index_codegraph_bg(repo_path: str):
-    """Checks the folder and starts the indexer. The checks alone can take seconds."""
-    global codegraph_index_starting
+def index_codegraph_bg(repo_path: str, *, quiet: bool = False):
+    """Checks the folder and starts the indexer. The checks alone can take seconds.
+
+    ``quiet``: an index that is there stays "ready" while it takes the changed files.
+    """
+    global codegraph_index_starting, codegraph_building_repo
     with codegraph_index_lock:
         codegraph_index_starting += 1
     try:
-        _start_indexer(repo_path)
+        _start_indexer(repo_path, quiet)
     finally:
         with codegraph_index_lock:
             codegraph_index_starting -= 1
+            if not codegraph_index_starting and not _indexer_runs():
+                codegraph_building_repo = None
 
 
-def _start_indexer(repo_path: str):
+def _start_indexer(repo_path: str, quiet: bool = False):
     global codegraph_status, codegraph_status_reason, codegraph_status_cache
     global codegraph_preflight, codegraph_suggested_action
-    global codegraph_index_proc
+    global codegraph_index_proc, codegraph_building_repo, codegraph_waiting_repo
     # The advice for the folder before this one.
     codegraph_preflight = codegraph_suggested_action = None
     deps = _require_deps()
@@ -303,13 +313,19 @@ def _start_indexer(repo_path: str):
     # Claim INDEXING immediately -- before preflight -- so /api/workspace/open
     # and status polls never flash UNSUPPORTED while scope prep runs. Preflight
     # may still override to needs_scope / unsupported on real failures.
-    codegraph_status = "indexing"
+    quiet = quiet and codegraph_indexed(repo_path) and repo_path not in codegraph_fail_until
+    busy_status = "ready" if quiet else "indexing"
+    codegraph_status = busy_status
+    with codegraph_index_lock:
+        if not quiet and not _indexer_runs():
+            codegraph_building_repo = repo_path
     codegraph_status_reason = None
     codegraph_status_cache.pop(repo_path, None)
 
     # Preflight before spawning: avoid a doomed 10-minute walk of game assets.
+    # A folder with an index passed this check before, or the user said yes.
     try:
-        pre = prepare_codegraph_scope(repo_path)
+        pre = {"verdict": "ok"} if quiet else prepare_codegraph_scope(repo_path)
     except Exception as e:
         deps.diag("server.codegraph_preflight", e)
         pre = {"verdict": "ok"}
@@ -322,9 +338,11 @@ def _start_indexer(repo_path: str):
     # codegraph indexers collide on the same SQLite (lock-busy) and wedge the panel.
     with codegraph_index_lock:
         if _indexer_runs():
-            codegraph_status = "indexing"
+            codegraph_status = busy_status
+            if codegraph_index_proc[0] != repo_path and not codegraph_indexed(repo_path):
+                codegraph_waiting_repo = repo_path
             return
-        codegraph_status = "indexing"
+        codegraph_status = busy_status
         if not codegraph_status_reason:
             codegraph_status_reason = None
         # Invalidate any cached status for this repo so the panel does not show
@@ -370,6 +388,7 @@ def _start_indexer(repo_path: str):
             )
             # A poll before the note of a failure would start the next indexer at once.
             proc.result_pending = True
+            codegraph_building_repo = None if quiet else repo_path
             codegraph_index_proc = (repo_path, proc)
             _register_exit_kill()
             try:
@@ -390,8 +409,9 @@ def _start_indexer(repo_path: str):
 
     def wait_and_update():
         global codegraph_status, codegraph_status_reason, codegraph_index_proc
-        global codegraph_suggested_action
+        global codegraph_suggested_action, codegraph_building_repo, codegraph_waiting_repo
         timed_out = ready = False
+        waiting = None
         try:
             proc.wait(timeout=index_timeout)
             if not _owns_index(proc):
@@ -457,7 +477,8 @@ def _start_indexer(repo_path: str):
                 pass
             with codegraph_index_lock:
                 if codegraph_index_proc and codegraph_index_proc[1] is proc:
-                    codegraph_index_proc = None
+                    codegraph_index_proc = codegraph_building_repo = None
+                    waiting, codegraph_waiting_repo = codegraph_waiting_repo, None
             codegraph_status_cache.pop(repo_path, None)
             if timed_out:
                 codegraph_suggested_action = {
@@ -466,11 +487,13 @@ def _start_indexer(repo_path: str):
                 }
         if ready:
             prewarm_codegraph_context(repo_path)
+        if waiting and not codegraph_indexed(waiting):
+            index_codegraph_bg(waiting)
 
     threading.Thread(target=wait_and_update, daemon=True).start()
 
 
-def reindex_codegraph_bg(repo_path: str):
+def reindex_codegraph_bg(repo_path: str, *, quiet: bool = False):
     global codegraph_status, codegraph_status_reason
     deps = _require_deps()
     if not deps.puppetmaster_available():
@@ -478,7 +501,7 @@ def reindex_codegraph_bg(repo_path: str):
         codegraph_status_reason = "puppetmaster not found -- codegraph/swarm unavailable"
         return
     # Force a fresh preflight + index (same path as init).
-    index_codegraph_bg(repo_path)
+    index_codegraph_bg(repo_path, quiet=quiet)
 
 
 def get_codegraph_status(repo_path: str) -> str:
@@ -502,28 +525,21 @@ def get_codegraph_status(repo_path: str) -> str:
     if not os.path.isdir(repo_path):
         codegraph_status = "unsupported"
         return "unsupported"
-    # Self-heal: trust "indexing" while the indexer is alive OR while we are
-    # still in preflight/spawn (status=indexing but proc not assigned yet).
-    # Demoting that window to unsupported caused the LeftRail UNSUPPORTED flash.
-    if codegraph_status == "indexing":
-        if codegraph_index_alive():
-            return "indexing"
-        if codegraph_indexed(repo_path):
-            codegraph_status = "ready"
-            return "ready"
-        # Proc handle present but dead => indexer exited without a DB.
-        if codegraph_index_proc is not None:
-            codegraph_status = "unsupported"
-            if not codegraph_status_reason:
-                codegraph_status_reason = "Indexer stopped before writing codegraph.db"
-            return "unsupported"
-        # No proc yet (preflight / about to spawn) -- stay indexing.
+    alive = codegraph_index_alive()
+    if alive and codegraph_building_repo == repo_path:
         return "indexing"
+    # An index answers, also while it or another folder is updated.
+    if codegraph_indexed(repo_path):
+        if not alive:
+            codegraph_status = "ready"
+        return "ready"
+    if codegraph_status == "indexing" and not alive and codegraph_index_proc is not None:
+        # The indexer ended without a DB.
+        codegraph_status = "unsupported"
+        if not codegraph_status_reason:
+            codegraph_status_reason = "Indexer stopped before writing codegraph.db"
     if codegraph_status == "needs_scope":
         return "needs_scope"
-    if codegraph_indexed(repo_path):
-        codegraph_status = "ready"
-        return "ready"
     # Confirmed failure with a reason sticks; bare default / empty-index does not.
     if codegraph_status == "unsupported" and codegraph_status_reason:
         return "unsupported"
@@ -547,9 +563,8 @@ def codegraph_is_stale(repo_path: str) -> bool:
         if not os.path.exists(codegraph_path):
             return False
         cg_mtime = os.path.getmtime(codegraph_path)
-        skip_dirs = {".git", "node_modules", ".venv", ".codegraph", "dist", "build", "__pycache__"}
-        # One extension list with the indexer, so an edit of any indexed language is seen.
-        from ..codegraph_preflight import INDEXABLE_EXTENSIONS as extensions
+        # The same lists as the indexer: an edit of any indexed language is seen, and no other one.
+        from ..codegraph_preflight import INDEXABLE_EXTENSIONS as extensions, _SKIP_DIR_NAMES as skip_dirs
 
         for root, dirs, files in os.walk(repo_path):
             dirs[:] = [d for d in dirs if d not in skip_dirs]
@@ -609,12 +624,12 @@ def maybe_refresh_codegraph(repo_path: str, *, force: bool = False) -> None:
     codegraph_stale_check_at[repo_path] = _time.monotonic()
 
     def worker():
-        global codegraph_status, codegraph_status_reason
-        if codegraph_status == "indexing":
+        global codegraph_status_reason
+        if codegraph_status == "indexing" or codegraph_index_alive():
             return
         if codegraph_is_stale(repo_path):
             codegraph_status_reason = "files changed -- refreshing index"
-            reindex_codegraph_bg(repo_path)
+            reindex_codegraph_bg(repo_path, quiet=True)
         else:
             prewarm_codegraph_context(repo_path)
     try:

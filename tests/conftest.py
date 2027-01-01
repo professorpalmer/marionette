@@ -40,6 +40,8 @@ _FULL_AUTO_SAFETY_MODULES = frozenset({
 })
 
 os.environ["PMHARNESS_MCP_ALLOW_PRIVATE"] = "1"
+# No test downloads the browser of Puppetmaster.
+os.environ["PM_BROWSER_SMALL"] = "0"
 
 # Host secrets (PYPI_API_TOKEN, GH_TOKEN, provider keys ...) must not reach the
 # suite: a failed assert on a mocked launch prints the whole child env into the
@@ -251,6 +253,21 @@ _checkpoint_paths = _checkpoint_module.Path
 _checkpoint_module.Path = SimpleNamespace(
     home=lambda: Path(os.environ["HARNESS_STATE_DIR"]) / "checkpoint-home",
 )
+
+# The browser profile of the agents is in the home folder too. A test that sets its own home keeps it.
+from harness import browser_auth as _browser_auth
+
+_real_home = Path.home()
+
+
+def _test_browser_profile() -> str:
+    home = Path.home()
+    if home == _real_home:
+        home = Path(os.environ["HARNESS_STATE_DIR"]) / "browser-home"
+    return str(home / ".pmharness" / "browser-profile")
+
+
+_browser_auth.default_profile_dir = _test_browser_profile
 
 # Puppetmaster serializes readonly-helper spawns machine-wide through one lock
 # under /tmp, shared with the running app and every other Puppetmaster process.

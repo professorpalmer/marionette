@@ -38,7 +38,7 @@ fn normal(dir: &str) -> String {
 fn targets(rows: &[Row], home: &str, own: u32) -> Vec<u32> {
     let parents: HashMap<u32, u32> = rows.iter().map(|r| (r.pid, r.parent)).collect();
     let home = normal(home);
-    let roots = [".pmharness/browser-profile", ".pmharness/browser-profile-real", ".puppetmaster/browser-profile", ".puppetmaster/browser-profiles"].map(|r| format!("{home}/{r}"));
+    let roots = [".pmharness/browser-profile", ".pmharness/browser-profile-real", ".pmharness/browser-profile-small", ".puppetmaster/browser-profile", ".puppetmaster/browser-profiles"].map(|r| format!("{home}/{r}"));
     let orphan = |pid: u32| {
         let Some(&parent) = parents.get(&pid).filter(|p| **p > 1 && parents.contains_key(p)) else { return true };
         let (mut at, mut seen) = (parent, HashSet::new());
@@ -127,8 +127,9 @@ mod tests {
   16     1 Google Chrome --user-data-dir=/Users/dev/.puppetmaster/browser-profiles/a b --x
   17     1 vim --user-data-dir=/Users/dev/.pmharness/browser-profile
   18     1 Google Chrome --user-data-dir=/Users/dev/.pmharness/browser-profile-old
+  19     1 /Users/dev/.puppetmaster/browser/1/chrome-headless-shell --user-data-dir=/Users/dev/.pmharness/browser-profile-small --x
   20     1 python backend
   99     1 marionette";
-        assert_eq!(targets(&parse_ps(ps), "/Users/dev", 99), [10, 13, 15, 16]);
+        assert_eq!(targets(&parse_ps(ps), "/Users/dev", 99), [10, 13, 15, 16, 19]);
     }
 }

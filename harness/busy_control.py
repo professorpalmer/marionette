@@ -379,6 +379,7 @@ class BusyControlMixin:
             self._busy_gen += 1
             self._busy_since = _t.monotonic()
             self._busy_last_progress = self._busy_since
+            self._open_steps = set()
             # A new turn owns the lock now; clear any stale interrupt / Stop-hold
             # so they can't spuriously force-recover or suppress this healthy turn.
             was_stopped = bool(self._stop_holds_idle)
@@ -409,6 +410,34 @@ class BusyControlMixin:
             except Exception:
                 pass
         return gen
+
+    def _note_step(self, gen: int, kind: str, step_id) -> None:
+        """Keep which steps of the turn run now."""
+        if not step_id or kind not in ("action_start", "action_result"):
+            return
+        with self._busy_meta:
+            if gen == self._busy_gen:
+                (self._open_steps.add if kind == "action_start" else self._open_steps.discard)(str(step_id))
+
+    def _silence_limit(self, seconds: float) -> float:
+        """How long a turn can be silent before it counts as stuck.
+
+        A step that runs is silent until its end, and it has a time limit of its
+        own. ``seconds`` is for the model; a step gets the longest command time too.
+        """
+        if not self._open_steps:
+            return seconds
+        from harness.command_policy import timeout_s_ceiling
+        ceiling = timeout_s_ceiling()
+        return float("inf") if ceiling is None else seconds + ceiling
+
+    def _stuck_turn_end(self, gen: int) -> dict | None:
+        """The end frame of turn ``gen`` when the watchdog ended it, else None."""
+        if gen != self._reaped_gen:
+            return None
+        return {"code": "turn_stuck", "error": (
+            "Marionette ended this turn because nothing happened for a long time. "
+            "Send a message to go on.")}
 
     def _note_busy_progress(self, gen: int) -> bool:
         """Record outbound turn progress only for the current lock owner."""
@@ -465,13 +494,14 @@ class BusyControlMixin:
             held = now - self._busy_since
             progress_at = getattr(self, "_busy_last_progress", 0.0) or self._busy_since
             inactive = now - progress_at
-            if inactive <= deadline:
+            if inactive <= self._silence_limit(deadline):
                 return False
             # Reap: bump the generation so the stale holder's _release_busy is a
             # no-op, then free the lock and reset visible state. Clear
             # ``_busy_since`` only after a successful release — clearing first
             # then failing RuntimeError left the lock held with since=0 so
             # later reaps could never fire again.
+            self._reaped_gen = self._busy_gen
             self._busy_gen += 1
             try:
                 self._busy.release()

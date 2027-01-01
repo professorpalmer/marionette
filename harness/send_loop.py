@@ -611,7 +611,7 @@ class SendLoopMixin:
             ):
                 driver_spec = str(getattr(getattr(self, "config", None), "driver", "") or "")
                 send_stale_s = local_send_stale_seconds(driver_spec)
-                if send_stale_s > 0 and inactive_for > send_stale_s:
+                if send_stale_s > 0 and inactive_for > self._silence_limit(send_stale_s):
                     try:
                         pilot = getattr(self, "pilot", None)
                         on_int = getattr(pilot, "on_interrupt", None)
@@ -752,7 +752,13 @@ class SendLoopMixin:
             for ev in self._send_locked(user_message, images=images, plan=plan, resume=resume, **({"input_id": input_id, "handoff_token": handoff_token} if input_id else {})):
                 with self._busy_meta:
                     still_owned = busy_gen == self._busy_gen
+                    is_last = not self._busy_since and self._busy_gen == busy_gen + 1
                 if not still_owned:
+                    end = self._stuck_turn_end(busy_gen)
+                    if end:
+                        if is_last:
+                            note_turn_end(self, "error", end, rows_before)
+                        yield ConvEvent("error", end)
                     return
                 if ev.data:
                     ev.data = mask_secrets_in(ev.data)
@@ -760,6 +766,7 @@ class SendLoopMixin:
                 # not that the provider or tool owner made forward progress.
                 if ev.kind != "notice":
                     self._note_busy_progress(busy_gen)
+                    self._note_step(busy_gen, ev.kind, (ev.data or {}).get("id"))
                 if ev.kind == "tool_prep":
                     # Cursor-native tools (CLI/ACP) emit tool_prep only — persist
                     # by stable call_id so reload keeps chronological slots.

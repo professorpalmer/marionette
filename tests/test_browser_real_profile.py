@@ -104,7 +104,7 @@ def test_ensure_shared_browser_env_rejects_live_chrome_dir(tmp_path, monkeypatch
     monkeypatch.setenv("PM_BROWSER_USER_DATA_DIR", str(live))
     monkeypatch.delenv("PM_BROWSER_CDP_PORT", raising=False)
     applied = auth.ensure_shared_browser_env()
-    assert applied["user_data_dir"] == str(home / ".pmharness" / "browser-profile")
+    assert applied["user_data_dir"] == str(home / ".pmharness" / "browser-profile-small")
     assert live.is_dir()
 
 
@@ -123,7 +123,7 @@ def test_ensure_shared_browser_env_falls_back_when_snapshot_fails(tmp_path, monk
     monkeypatch.delenv("PM_BROWSER_USER_DATA_DIR", raising=False)
     monkeypatch.delenv("PM_BROWSER_CDP_PORT", raising=False)
     applied = auth.ensure_shared_browser_env()
-    assert applied["user_data_dir"] == str(home / ".pmharness" / "browser-profile")
+    assert applied["user_data_dir"] == str(home / ".pmharness" / "browser-profile-small")
 
 
 
@@ -138,3 +138,43 @@ def test_copy_failure_that_is_not_a_lock_reports_its_real_cause(tmp_path, monkey
     # The exception class differs across SQLite builds; the cause text does not.
     assert err.startswith("could not copy Cookies from the browser profile: ")
     assert "file is not a database" in err
+
+
+def test_chrome_runs_only_for_a_sign_in(tmp_path, monkeypatch):
+    """A full Chrome puts an icon in the Dock of a Mac, so the browser with no window is the default."""
+    import harness.browser as browser
+    import harness.browser_auth as auth
+
+    for name in ("PM_BROWSER_USER_DATA_DIR", "PM_BROWSER_HEADED", "PM_BROWSER_SMALL", "PM_BROWSER_CDP_PORT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HARNESS_BROWSER_AUTH", "1")
+    monkeypatch.setenv("HARNESS_BROWSER_REAL_PROFILE", "0")
+    profile = str(tmp_path / "browser-profile")
+    monkeypatch.setattr(auth, "default_profile_dir", lambda: profile)
+    auth.ensure_shared_browser_env(headed=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
+    assert os.environ["PM_BROWSER_SMALL"] == "1"
+
+    monkeypatch.setattr(browser, "_guard", lambda: None)
+    # A window that did not open is no sign-in.
+    monkeypatch.setattr(browser, "_engine", type("E", (), {
+        "auth_handoff": staticmethod(lambda url: "No Chrome"), "session_info": staticmethod(lambda: {"connected": False})}))
+    auth.browser_auth_handoff("https://example.com/login")
+    auth.ensure_shared_browser_env(headed=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
+    # A new session keeps the profile when the copy of the real one failed.
+    monkeypatch.setenv("HARNESS_BROWSER_REAL_PROFILE", "1")
+    monkeypatch.setattr(auth, "existing_real_profile_copy", lambda: None)
+    auth.ensure_shared_browser_env(headed=False, snapshot=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile + "-small"
+    monkeypatch.setenv("HARNESS_BROWSER_REAL_PROFILE", "0")
+
+    seen = {}
+    monkeypatch.setattr(browser, "_engine", type("E", (), {"auth_handoff": staticmethod(
+        lambda url: seen.update(profile=os.environ["PM_BROWSER_USER_DATA_DIR"], small=os.environ.get("PM_BROWSER_SMALL")) or "ok")}))
+    assert auth.browser_auth_handoff("https://example.com/login") == "ok"
+    assert seen == {"profile": profile, "small": None}
+    # The sign-in is in the Chrome profile, so later runs use it.
+    auth.ensure_shared_browser_env(headed=False)
+    assert os.environ["PM_BROWSER_USER_DATA_DIR"] == profile
