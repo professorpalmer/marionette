@@ -14,11 +14,14 @@ const MONO_10_5: TextStyle = TextStyle::new(10.5, 400.0).lh(10.5 * 1.7).tracking
 /// The label over the text of one worker.
 const LABEL: TextStyle = TextStyle::new(10.0, 400.0).lh(15.0).family(rune::tok::Family::SystemMono);
 
-/// The texts that a worker part shows, without blank lines, in the order the workers came.
-/// Empty when the part is gone or no worker said anything.
-pub fn shown(input: &Value) -> Vec<String> {
+/// The number and the text of each worker that a part shows, without blank lines, in the order
+/// the workers came. Empty when the part is gone or no worker said anything.
+pub fn shown(input: &Value) -> Vec<(usize, String)> {
+    if input["gone"] == true {
+        return Vec::new();
+    }
     let clean = |t: &Value| t.as_str().unwrap_or("").lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-    input["workers"].as_array().into_iter().flatten().map(clean).filter(|t| !t.is_empty()).collect()
+    input["workers"].as_array().into_iter().flatten().map(clean).enumerate().map(|(i, t)| (i + 1, t)).filter(|(_, t)| !t.is_empty()).collect()
 }
 
 /// The row of one worker part, or `None`.
@@ -45,8 +48,8 @@ pub fn view<S: TimelineHost>(s: &S, key: &str, input: &Value) -> Option<El> {
         .on_press(move |s: &mut S, tx: &mut Tx| crate::disclosure::flip_in_place(s, tx, &fold, &held));
     let mut out = col().key(key.to_owned()).w_full().my(mn_rem(0.25)).gap(mn_rem(0.375)).child(row().key("line").child(line));
     if open {
-        for (n, body) in texts.into_iter().enumerate() {
-            out = out.child(worker(n + 1, body));
+        for (n, body) in texts {
+            out = out.child(worker(n, body));
         }
     }
     Some(out)
@@ -79,7 +82,7 @@ mod tests {
 
     #[test]
     fn a_worker_text_has_no_blank_lines() {
-        assert_eq!(shown(&json!({"workers": ["\n\nI read it.\n\n\nNow the rest.\n\n\n", "  \n", "ok"]})), ["I read it.\nNow the rest.", "ok"]);
+        assert_eq!(shown(&json!({"workers": ["\n\nI read it.\n\n\nNow the rest.\n\n\n", "  \n", "ok"]})), [(1, "I read it.\nNow the rest.".to_owned()), (3, "ok".to_owned())]);
         assert!(shown(&json!({"gone": true})).is_empty());
     }
 }

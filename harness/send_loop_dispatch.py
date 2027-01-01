@@ -1324,10 +1324,10 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
     from pmharness.bridge import PARTIAL_SWARM
     _swarm_status = str(getattr(result, 'status', '') or '')
     _unfinished = _swarm_status.startswith(PARTIAL_SWARM)
+    # A provider can refuse one worker while the others find something: that swarm did its work.
     _swarm_ok = (
         bool(_substantive)
         and (not auth_failure)
-        and (not provider_reject)
         and (not _demo_refused)
     )
     # One silent worker does not stop a swarm in which others found something: the manifest names it.

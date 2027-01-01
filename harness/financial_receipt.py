@@ -318,7 +318,7 @@ def models_line(receipt: Optional[dict]) -> str:
     parts = []
     for model, row in sorted((actual.get("by_model") or {}).items()):
         cost = row.get("marginal_cost_usd")
-        if row.get("billing") == "plan":
+        if str(row.get("billing") or "").strip().lower() == "plan":
             price = "on the plan"
         else:
             about = "about " if actual.get("estimated_runs") else ""

@@ -2939,9 +2939,9 @@ def note_step_result(session: Any, kind: str, content: str, *ids: str) -> None:
         session._stagnation_waited = True
         return
     text = str(content or "")
-    if text.startswith(("(SUPPRESSED", "[cached repeat")):
+    if text.startswith(("(SUPPRESSED", "(REDIRECT", "[cached repeat")):
         return
-    for call_id in ids:
+    for call_id in sorted(ids, key=lambda i: -len(i or "")):
         if call_id:
             text = text.replace(call_id, "")
     getattr(session, "_stagnation_results", []).append(hash((kind, text)))
@@ -2965,11 +2965,13 @@ def stagnation_reached(session: Any, prose: str, actions: Any) -> bool:
         session._stagnation_streak = session._stagnation_repeats = 1
         return False
     session._stagnation_repeats += 1
-    seen = session._stagnation_seen
-    changed = bool(results) and seen is not None and results != seen
-    session._stagnation_streak = 2 if changed else session._stagnation_streak + 1
+    fresh = bool(results) and results != session._stagnation_seen
     if results:
         session._stagnation_seen = results
+    if fresh:
+        session._stagnation_streak = 2
+        return session._stagnation_repeats >= WATCH_STREAK_CAP
+    session._stagnation_streak += 1
     cap = stagnation_streak_cap(actions)
     if waited:
         cap = max(cap, LIVE_STAGNATION_STREAK_CAP)

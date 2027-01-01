@@ -107,6 +107,21 @@ def _pilot_text(session):
 
 
 
+def test_a_swarm_with_findings_passes_when_a_provider_refused_one_worker(monkeypatch):
+    result = SimpleNamespace(
+        job_id="job_mixed", adapter="agentic", mode="swarm", num_artifacts=2,
+        artifact_types=["finding", "verification"],
+        artifacts=[
+            {"type": "finding", "headline": "harness/keys.py line 40 drops keys", "body": _REAL_PROSE},
+            {"type": "verification", "headline": "rate limited", "body": "rate limited", "failure": "http_status:429"},
+        ],
+    )
+    session, events = _run_dispatch(monkeypatch, result)
+    badge = next(e for e in events if e.kind == "swarm_result").data["result"]
+    assert (badge["applied"], badge["error"]) == (True, None)
+    assert session._finish_local_job.call_args.kwargs["status"] == "done"
+
+
 def test_degraded_swarm_reports_surfaced_plumbing_count(monkeypatch):
     """A run whose findings were all filtered must not quote the raw count."""
     result = SimpleNamespace(

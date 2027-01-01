@@ -86,13 +86,16 @@ def _steps_until_halt(results, wait=False, steps=30):
             note_step_result(session, "wait", "")
 
 
-def test_a_step_with_a_new_result_each_time_is_progress():
+def test_a_step_with_a_new_result_each_time_is_progress(monkeypatch):
     """A turn that watched a long build ended as "no new progress"."""
     assert _steps_until_halt(lambda n: f"(run_command call-{n} done)\nline {n}", wait=True) is None
     assert _steps_until_halt(lambda n: f"(run_command call-{n} done)\nsame") == 3
-    assert _steps_until_halt(lambda n: "new" if n == 1 else f"(SUPPRESSED: loop guard) call {n}") == 3
+    for refused in ("(SUPPRESSED: loop guard)", "(REDIRECT: use native search_files)"):
+        assert _steps_until_halt(lambda n: "new" if n == 1 else f"{refused} call {n}") == 3
     assert _steps_until_halt(lambda n: "same", wait=True) == 10
     assert _steps_until_halt(lambda n: f"12:00:{n}", steps=300) == 200
+    monkeypatch.setenv("HARNESS_STAGNATION_STREAK_CAP", "2")
+    assert _steps_until_halt(lambda n: f"line {n}") is None
 
 
 def test_a_turn_can_watch_a_log_that_grows(tmp_path):
