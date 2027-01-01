@@ -1105,6 +1105,9 @@ class ConversationalSession(
         self._busy_since = 0.0  # monotonic time the lock was acquired (0 = free)
         # Monotonic time of the current owner's last real outbound event.
         self._busy_last_progress = 0.0
+        # The steps (commands, tools) that run now, and the turn that the watchdog ended.
+        self._open_steps: set = set()
+        self._reaped_gen = 0
         # Finished workers of a run_parallel wave whose other workers still run.
         self._wave_results: list = []
         self._interrupt_requested = False  # user hit Stop; allow faster busy recovery
