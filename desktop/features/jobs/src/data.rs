@@ -799,6 +799,8 @@ pub fn wave_end(workers: &[&Job]) -> (Ended, String) {
         (Ended::Done, String::new())
     } else if done > 0 {
         (Ended::Partial, format!("{done} of {} done", workers.len()))
+    } else if workers.iter().any(|w| w.status == "partial") {
+        (Ended::Partial, "Partly done".into())
     } else if wave_failures(workers) == 0 {
         (Ended::Stopped, "Stopped".into())
     } else {
@@ -806,39 +808,50 @@ pub fn wave_end(workers: &[&Job]) -> (Ended, String) {
     }
 }
 
-/// The first sentence of a task, with no point at its end.
+/// The first sentence of a task and the text after it, as `task_title` of the backend cuts them:
+/// "e.g." and "i.e." end nothing, and the number of a list is no sentence.
+fn sentence(goal: &str) -> (&str, &str) {
+    let mut goal = goal.trim();
+    if let Some((number, rest)) = goal.split_once([' ', '\t'])
+        && number.strip_suffix(['.', ')']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        goal = rest.trim_start();
+    }
+    let line = goal.lines().next().unwrap_or_default();
+    let ends = |&(i, c): &(usize, char)| {
+        let short = line[..i].to_ascii_lowercase();
+        matches!(c, '.' | '!' | '?') && line[i + 1..].starts_with(char::is_whitespace) && !short.ends_with("e.g") && !short.ends_with("i.e")
+    };
+    let end = line.char_indices().find(ends).map_or(line.len(), |(i, _)| i + 1);
+    (goal[..end].trim_end().trim_end_matches('.'), goal[end..].trim())
+}
+
 pub fn first_sentence(goal: &str) -> String {
-    let line = goal.trim().lines().next().unwrap_or_default().trim();
-    let end = line.find(". ").unwrap_or(line.len());
-    line[..end].trim_end_matches('.').to_owned()
+    sentence(goal).0.to_owned()
 }
 
 /// The task after its first sentence, cut at a word.
 pub fn more_of(goal: &str, max: usize) -> String {
-    let rest = goal.trim().strip_prefix(first_sentence(goal).as_str()).unwrap_or_default().trim_start_matches(['.', ' ', '\n']).trim_end();
-    if rest.chars().count() <= max {
-        return rest.to_owned();
-    }
-    let cut: String = rest.chars().take(max).collect();
-    let end = cut.rfind(char::is_whitespace).unwrap_or(cut.len());
-    format!("{}\u{2026}", cut[..end].trim_end_matches([',', '.', ':', ';']))
+    let rest = sentence(goal).1;
+    let Some((cut, next)) = rest.char_indices().nth(max) else { return rest.to_owned() };
+    // With the next character: a word that ends at the limit stays.
+    let end = rest[..cut + next.len_utf8()].rfind(char::is_whitespace).unwrap_or(cut);
+    format!("{}\u{2026}", rest[..end].trim_end().trim_end_matches([',', '.', ':', ';']))
 }
 
 /// The titles with no words that each one starts with: "Redesign, slice A" is "A".
 pub fn own_words(titles: Vec<String>) -> Vec<String> {
     let Some(first) = titles.first().filter(|_| titles.len() > 1) else { return titles };
     let same = titles.iter().map(|t| first.char_indices().zip(t.chars()).take_while(|((_, a), b)| a == b).map(|((i, a), _)| i + a.len_utf8()).last().unwrap_or(0)).min().unwrap_or(0);
-    let cut = first[..same].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let cut = first[..same].char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
     if titles.iter().any(|t| t.len() <= cut) { titles } else { titles.iter().map(|t| t[cut..].to_owned()).collect() }
 }
 
 /// The short name of a worker's task: the words before a colon, else the first sentence.
 pub fn task_title(instruction: &str) -> String {
-    let first = first_sentence(instruction.trim().trim_start_matches("Your part:"));
-    match first.split_once(": ") {
-        Some((name, _)) if (3..=60).contains(&name.chars().count()) => name.to_owned(),
-        _ => first,
-    }
+    let first = sentence(instruction.trim().trim_start_matches("Your part:")).0.trim_end_matches(':');
+    let name = first.split_once(": ").map(|(name, _)| name).filter(|n| (3..=60).contains(&n.chars().count()));
+    name.unwrap_or(first).to_owned()
 }
 
 /// "45s", "3m 9s", "1h 4m" between two times in milliseconds.
@@ -884,7 +897,7 @@ pub fn plain_reason(reason: &str) -> String {
     if reason.contains(char::is_whitespace) {
         return reason.to_owned();
     }
-    let words = reason.replace(['_', '-', ':'], " ");
+    let words = reason.split(['_', '-', ':']).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     let mut chars = words.chars();
     chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
 }
@@ -1228,7 +1241,7 @@ pub fn header_model(h: Option<&Header>) -> Option<String> {
     let h = h?;
     let model = h.model.clone()?;
     let prov = h.model_provenance.as_deref()?;
-    (prov != "unknown" && !engine_stamp(&model)).then_some(model)
+    (prov != "unknown" && !engine_stamp(&model)).then(|| display_model(&model))
 }
 
 /// `expertJobModel`: the final unscoped route of a zero-worker job.
@@ -1553,7 +1566,21 @@ mod tests {
         assert_eq!(more_of(goal, 400), "Each worker reads one page. Report three findings.");
         assert_eq!(more_of(goal, 30), "Each worker reads one page\u{2026}");
         assert_eq!(more_of("One task.", 30), "");
+        assert_eq!(more_of("One.\r\n.gitignore is next", 30), ".gitignore is next");
+        assert_eq!((more_of("One. aa bb cc", 5), more_of("One. aa bb cc", 4)), ("aa bb\u{2026}".into(), "aa\u{2026}".into()));
+        assert_eq!(["Is it old? Check.", "Use e.g. rg. Then stop.", "1. Fix it. Now."].map(first_sentence), ["Is it old?", "Use e.g. rg", "Fix it"]);
+        // No text is lost, and no cut is inside a character.
+        let parts = ["a", " ", ".", "?", "\r\n", "e.g.", "\u{a0}", ":", "1."];
+        for n in 0..parts.len().pow(5) {
+            let t: String = (0..5).map(|k| parts[n / parts.len().pow(k) % parts.len()]).collect();
+            let words = |t: &str| t.chars().filter(|c| c.is_alphabetic() || *c == '?').collect::<String>();
+            assert_eq!(words(&format!("{}{}", first_sentence(&t), more_of(&t, 99))), words(&t), "{t:?}");
+            let (a, b) = t.split_at(t.char_indices().nth(t.chars().count() / 2).map_or(0, |(i, _)| i));
+            assert!(more_of(&t, 2).chars().count() <= 3 && task_title(&t).len() <= t.len());
+            assert_eq!(own_words(vec![a.to_owned(), b.to_owned()]).len(), 2);
+        }
         assert_eq!(task_title("Your part: Shop page: review src/shop.tsx. Be short."), "Shop page");
+        assert_eq!(task_title("Your part: Shop page:\nReview it."), "Shop page");
         assert_eq!(task_title("Find each caller of run().\nThen stop."), "Find each caller of run()");
         let words = |t: &[&str]| own_words(t.iter().map(|t| t.to_string()).collect());
         assert_eq!(words(&["Redesign, slice A", "Redesign, slice AB"]), ["A", "AB"]);
@@ -1566,6 +1593,7 @@ mod tests {
         assert_eq!(wave_end(&[&done, &failed, &stopped]), (Ended::Partial, "1 of 3 done".into()));
         assert_eq!(wave_end(&[&failed, &stopped]).0, Ended::Failed);
         assert_eq!(wave_end(&[&stopped]).0, Ended::Stopped);
+        assert_eq!(wave_end(&[&job("partial"), &failed]).1, "Partly done");
         assert_eq!([0.4, 60.0, 189.0, 3840.0].map(|t| span(Some(1000.0), Some(1000.0 + t * 1000.0)).unwrap()), ["0s", "1m", "3m 9s", "1h 4m"]);
         assert_eq!(span(Some(2000.0), Some(1000.0)), None);
         assert_eq!([5.0, 300.0, 7300.0, 200_000.0].map(|t| age(Some(1e12), 1e9 + t)), ["now", "5m", "2h", "2d"]);

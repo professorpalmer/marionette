@@ -78,7 +78,7 @@ fn short_title(role: &str, adapter: &str, instruction: &str) -> String {
 }
 
 fn number(role: &str) -> String {
-    role.strip_prefix("task-").and_then(|n| n.parse::<u32>().ok()).map(|n| n.to_string()).unwrap_or_default()
+    role.split_whitespace().next().and_then(|r| r.strip_prefix("task-")).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u32>().ok()).map(|n| n.to_string()).unwrap_or_default()
 }
 
 /// The workers of a job that ended, from the PM detail, else from the native record.
@@ -106,7 +106,7 @@ fn worker_name(role: &str, adapter: &str, instruction: &str) -> String {
 }
 
 /// The status that a row shows. A worker that ended and covered a part of its task is "partial".
-fn shown_status(w: &Worker) -> &str {
+pub(crate) fn shown_status(w: &Worker) -> &str {
     if w.quality == "partial" && matches!(w.status.as_str(), "complete" | "completed" | "done") { "partial" } else { &w.status }
 }
 

@@ -114,8 +114,8 @@ def failure_reason(row):
         return None
     for record in reversed(row['artifacts'][-MAX_SCAN:]):
         if isinstance(record, dict) and record.get('type') == 'error':
-            reason = text(record.get('headline'), 2048).removeprefix('[provenance] ')
-            reason = reason.split('. Worker produced no changes')[0].split('; mode=')[0].strip()
+            reason = text(record.get('headline'), 2048).strip().removeprefix('[provenance] ')
+            reason = re.split(r'(?:^|\. |: )(?:Worker produced|worktree diff could|Analysis left)|; mode=', reason)[0].strip()
             # "agentic_no_diff: require_diff: the task ..." keeps the words only.
             return re.sub(r'^(?:[a-z]+(?:_[a-z]+)+: )+', '', reason) or None
     return None

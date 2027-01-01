@@ -255,7 +255,7 @@ fn body<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, detail: Option<&Det
         let mut list = col().key("jobs-after-workers").w_full();
         for w in &workers {
             let open = chosen == w.id;
-            let (end, word) = data::job_end(&w.status, None, None, w.quality == "degraded" || w.quality == "partial");
+            let (end, word) = data::job_end(detail::shown_status(w), None, None, w.quality == "degraded");
             let (key, id) = (at.clone(), w.id.clone());
             let (note, color) = if end == Ended::Done { (w.span.clone(), c.faint) } else { (word, if end == Ended::Stopped { c.muted } else { tone(end) }) };
             let left = text(w.number.clone()).key("jobs-after-number").font(code(9.5, 400.0, 15.0)).color(c.faint).single_line();
