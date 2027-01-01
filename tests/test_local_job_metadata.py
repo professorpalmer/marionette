@@ -124,6 +124,20 @@ def test_changes_frozen_revision_removals_scope_and_journal(tmp_path):
 
 
 
+def test_a_failed_worker_says_why(tmp_path):
+    runner = Runner(tmp_path)
+    headline = ('[provenance] agentic_no_diff: require_diff: edit task produced no diff. Worker produced no changes '
+                'in disposable managed worktree; mode=managed, path=/work. User checkout had 2 dirty paths')
+    with runner._local_jobs_lock:
+        runner._local_jobs['local-a'] = dict(row('local-a'), status='failed', role='implement', job_kind='',
+                                             artifacts=[dict(type='error', headline=headline), None])
+        runner._local_jobs['local-b'] = dict(row('local-b'), artifacts=[dict(type='error', headline=headline)])
+    handle = runner.local_metadata_handle()
+    why = lambda jid: handle.read_selected(ctx(), handle.ref(jid), lane='tasks', include_context=True)['selected_context']['failure']
+    assert why('local-a')['text'] == 'edit task produced no diff'
+    assert why('local-b') is None
+
+
 def test_retained_history_and_classifications(tmp_path):
     runner = Runner(tmp_path)
     seed(runner, 1001)

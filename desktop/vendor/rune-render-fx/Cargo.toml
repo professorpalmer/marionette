@@ -51,4 +51,7 @@ rune-objc = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af22
 rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
 
 [lints.rust]
+# Only the tests of upstream use some items, and they are not in this copy.
+dead_code = "allow"
+unused_imports = "allow"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rune_wasm_split)', 'cfg(rune_strip_panics)'] }

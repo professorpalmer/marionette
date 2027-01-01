@@ -16,6 +16,7 @@
 //! same way (see `detail::cancel`).
 
 pub mod data;
+mod after;
 mod detail;
 mod icons;
 mod markdown;
@@ -1418,9 +1419,30 @@ fn list<S: ShellHost>(s: &S, m: &Model) -> El {
     if m.shown.is_empty() && m.filter != "untrustworthy" {
         content = content.child(empty::<S>(s, m));
     }
-    let count = active.len() + finished.len();
-    for (i, l) in active.iter().chain(finished.iter()).enumerate() {
-        content = content.child(line(l, i + 1 == count));
+    for (i, l) in active.iter().enumerate() {
+        content = content.child(line(l, i + 1 == active.len()));
+    }
+    // A swarm with a result has its own line. With "Finished" and "All", one line holds the others.
+    let (mut rows, mut rest) = (Vec::new(), Vec::new());
+    for l in &finished {
+        let workers = data::wave_workers(&m.shown, l.first);
+        let open = expanded.contains(&l.first.key);
+        let (row, end) = if l.wave {
+            (after::wave::<S>(s, view, &workers, wave_open(s, &workers, &expanded), &expanded), data::wave_end(&workers).0)
+        } else if l.first.finished() && l.first.status != "stalled" {
+            (after::job::<S>(s, view, l.first, open), data::job_end(&l.first.status, None, None, false).0)
+        } else {
+            (line(l, true), data::Ended::Partial)
+        };
+        let result = matches!(end, data::Ended::Done | data::Ended::Partial);
+        if result || !matches!(m.filter.as_str(), "finished" | "all") { rows.push(row) } else { rest.push(row) }
+    }
+    if rows.is_empty() {
+        rows.append(&mut rest);
+    }
+    content = content.children(rows);
+    if !rest.is_empty() {
+        content = content.child(after::rest::<S>(s, rest));
     }
     marionette_ui::scroll::scroller::<S>("jobs-scroll", content)
 }
@@ -1549,6 +1571,49 @@ fn wave_open<S: ShellHost>(s: &S, workers: &[&Job], expanded: &[String]) -> bool
     workers.first().is_some_and(|w| keys_of(s, OPEN_WAVES).contains(&w.wave)) || workers.iter().any(|w| expanded.contains(&w.key))
 }
 
+/// Opens or closes the line of a wave. A closed wave closes its workers.
+fn toggle_wave<S: ShellHost>(s: &mut S, wave: &str, keys: &[String], open: bool) {
+    let mut waves = keys_of(s, OPEN_WAVES);
+    waves.retain(|w| w != wave);
+    if open {
+        let mut e = expanded_jobs(s);
+        e.retain(|k| !keys.contains(k));
+        set_expanded(s, e);
+        let mut w = keys_of(s, WATCHED);
+        w.retain(|k| !keys.contains(k));
+        set(s, WATCHED, json!(w));
+    } else {
+        waves.push(wave.to_owned());
+    }
+    set(s, OPEN_WAVES, json!(waves));
+}
+
+/// Opens or closes the line of a job. A job that runs stays in the list when it ends.
+fn toggle_job<S: ShellHost>(s: &mut S, key: &str, runs: bool) {
+    // The user picks a job, so a navigation that waits for its job ends.
+    if pending_job(s.shell()) {
+        s.act(Action::Local(marionette_ui::shell::OPEN_JOB.to_owned(), Value::Null));
+        s.act(Action::Local(marionette_ui::shell::OPEN_JOB_ARTIFACT.to_owned(), Value::Null));
+        set(s, NOTICE, Value::Null);
+    }
+    let mut watched = keys_of(s, WATCHED);
+    watched.retain(|k| k != key);
+    let mut e = expanded_jobs(s);
+    if let Some(i) = e.iter().position(|k| k == key) {
+        e.remove(i);
+    } else {
+        e.push(key.to_owned());
+        if e.len() > 8 {
+            e.remove(0);
+        }
+        if runs {
+            watched.push(key.to_owned());
+        }
+    }
+    set(s, WATCHED, json!(watched));
+    set_expanded(s, e);
+}
+
 /// The workers of one `run_parallel` call: one line with their state, the workers inside.
 fn wave_row<S: ShellHost>(s: &S, view: Option<&View>, shown: &[Job], first: &Job, expanded: &[String], last: bool) -> El {
     let c = colors();
@@ -1584,21 +1649,7 @@ fn wave_row<S: ShellHost>(s: &S, view: Option<&View>, shown: &[Job], first: &Job
         .center_y()
         .hover_fill(c.panel2.alpha(0.25))
         .hover_motion(fade(), fade())
-        .on_press(move |s: &mut S, _tx: &mut Tx| {
-            let mut waves = keys_of(s, OPEN_WAVES);
-            waves.retain(|w| *w != press_wave);
-            if open {
-                let mut e = expanded_jobs(s);
-                e.retain(|k| !press_keys.contains(k));
-                set_expanded(s, e);
-                let mut w = keys_of(s, WATCHED);
-                w.retain(|k| !press_keys.contains(k));
-                set(s, WATCHED, json!(w));
-            } else {
-                waves.push(press_wave.clone());
-            }
-            set(s, OPEN_WAVES, json!(waves));
-        })
+        .on_press(move |s: &mut S, _tx: &mut Tx| toggle_wave(s, &press_wave, &press_keys, open))
         .child(icon(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, 12.0).key("jobs-wave-chevron").color(c.faint))
         .child(row().key("jobs-wave-icon").h(12.0).center_y().child(status_icon))
         .child(title_text::<S>(s, &wave, &title));
@@ -1716,30 +1767,7 @@ fn job_row<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, open: bool, last
     };
     line = line.child(text(label).key("jobs-row-status").font(sans(9.0, 500.0, 13.5)).color(tone).single_line());
     let (key, runs) = (job.key.clone(), job.active());
-    line = line.on_press(move |s: &mut S, _tx: &mut Tx| {
-        // The user picks a job, so a navigation that waits for its job ends.
-        if pending_job(s.shell()) {
-            s.act(Action::Local(marionette_ui::shell::OPEN_JOB.to_owned(), Value::Null));
-            s.act(Action::Local(marionette_ui::shell::OPEN_JOB_ARTIFACT.to_owned(), Value::Null));
-            set(s, NOTICE, Value::Null);
-        }
-        let mut watched = keys_of(s, WATCHED);
-        watched.retain(|k| *k != key);
-        let mut e = expanded_jobs(s);
-        if let Some(i) = e.iter().position(|k| *k == key) {
-            e.remove(i);
-        } else {
-            e.push(key.clone());
-            if e.len() > 8 {
-                e.remove(0);
-            }
-            if runs {
-                watched.push(key.clone());
-            }
-        }
-        set(s, WATCHED, json!(watched));
-        set_expanded(s, e);
-    });
+    line = line.on_press(move |s: &mut S, _tx: &mut Tx| toggle_job(s, &key, runs));
     let job_c = job.clone();
     let board = el()
         .key("jobs-row-board")
