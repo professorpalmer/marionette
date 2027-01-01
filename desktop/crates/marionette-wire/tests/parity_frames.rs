@@ -124,25 +124,30 @@ fn secret_request_is_one_card_for_each_pending_pair() {
 }
 
 #[test]
-fn worker_bubbles_are_capped_per_worker_and_drop_at_the_swarm_end() {
+fn the_workers_of_a_swarm_are_one_part_that_drops_at_its_end() {
     let big = "y".repeat(WORKER_TEXT_CAP + 10);
+    let worker = |id: &str, text: &str| f("worker_delta", json!({"kind": "text", "text": text, "worker_id": id}));
     let (t, _) = live(&[
         f("action_start", json!({"id": "sw", "kind": "run_swarm", "goal": "audit"})),
-        f("worker_delta", json!({"kind": "text", "text": "hello ", "worker_id": "w1"})),
-        f("worker_delta", json!({"kind": "text", "text": "a", "worker_id": "w2"})),
-        f("worker_delta", json!({"kind": "text", "text": big, "worker_id": "w1"})),
+        worker("w1", "hello "),
+        worker("w2", "I read the files."),
+        worker("w1", &big),
+        worker("w2", "Both are long."),
     ]);
     let calls = tools(&t);
-    let workers: Vec<_> = calls.iter().filter(|c| c.1 == WORKER_TOOL).collect();
-    assert_eq!(workers.len(), 2);
-    let w1 = workers.iter().find(|c| c.3["worker_id"] == "w1").unwrap();
-    assert_eq!(w1.3["text"].as_str().unwrap().chars().count(), WORKER_TEXT_CAP);
-    assert!(!w1.3["text"].as_str().unwrap().contains("hello"));
+    let parts: Vec<_> = calls.iter().filter(|c| c.1 == WORKER_TOOL).collect();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].3["workers"][0].as_str().unwrap(), "y".repeat(WORKER_TEXT_CAP));
+    assert_eq!(parts[0].3["workers"][1], "I read the files.\nBoth are long.");
 
-    let (t, _) = live(&[
-        f("worker_delta", json!({"kind": "text", "text": "x", "worker_id": "w1"})),
-        f("action_result", json!({"id": "sw", "kind": "run_swarm"})),
-    ]);
+    // A large swarm shares one limit, so a piece of text does not send megabytes.
+    let (t, _) = live(&(0..300).map(|n| worker(&format!("w{n}"), &big)).chain((0..300).map(|n| worker(&format!("w{n}"), "z"))).collect::<Vec<_>>());
+    let calls = tools(&t);
+    let part = calls.iter().find(|c| c.1 == WORKER_TOOL).unwrap();
+    assert_eq!(part.3["workers"].as_array().unwrap().len(), 300);
+    assert!(part.3.to_string().len() < 100_000);
+
+    let (t, _) = live(&[worker("w1", "x"), worker("w2", "x"), f("action_result", json!({"id": "sw", "kind": "run_swarm"}))]);
     let calls = tools(&t);
     let w = calls.iter().find(|c| c.1 == WORKER_TOOL).unwrap();
     assert_eq!(w.3["gone"], true);

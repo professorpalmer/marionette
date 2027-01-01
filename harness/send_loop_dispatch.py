@@ -21,6 +21,7 @@ from pmharness.intent import DriverIntent
 
 from ._exec import _puppetmaster_available, _puppetmaster_cmd
 from .egress_redact import SLACK_TOKEN
+from .financial_receipt import models_line
 from .repo_resolve import resolve_effective_repo
 from .send_loop_phases import read_stdout_thread, steer_cut_due, stream_swarm
 from .swarm_run_facts import (
@@ -1292,10 +1293,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
     _store_jid_early = str(getattr(result, "job_id", "") or "").strip()
     if _store_jid_early.startswith("job_") and not _demo_refused:
         try:
-            from harness.financial_receipt import (
-                load_pm_cost_report,
-                persistable_pm_receipt,
-            )
+            from harness.financial_receipt import load_pm_cost_report, persistable_pm_receipt
             durable = _store_durable(store_dir) if sealed else _session_durable(session)
             store = getattr(durable, "store", None)
             if store is not None:
@@ -1594,7 +1592,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
     session._append_action_result(
         act, aid,
         f"(swarm {aid} '{act.goal}' returned {_ui_num} artifacts {_pilot_via}:"
-        f"{evidence_boundary}\n{body}\n{_follow}){stall}",
+        f"{evidence_boundary}\n{models_line(_pm_receipt)}{body}\n{_follow}){stall}",
         is_native,
         force_inline=True,
     )

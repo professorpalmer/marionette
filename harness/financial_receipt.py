@@ -312,6 +312,21 @@ def consume_pm_cost_report(report: dict) -> dict:
     }
 
 
+def models_line(receipt: Optional[dict]) -> str:
+    """Which models the workers ran on and what they cost, as one line for the pilot."""
+    actual = ((receipt or {}).get("pm_report") or {}).get("actual_cost") or {}
+    parts = []
+    for model, row in sorted((actual.get("by_model") or {}).items()):
+        cost = row.get("marginal_cost_usd")
+        if row.get("billing") == "plan":
+            price = "on the plan"
+        else:
+            about = "about " if actual.get("estimated_runs") else ""
+            price = "cost not known" if cost is None else f"{about}${cost:.4f}"
+        parts.append(f"{model} x{row.get('calls')} ({price})")
+    return f"Models: {', '.join(parts)}\n" if parts else ""
+
+
 def _spend_from_actual(actual: dict) -> tuple:
     if not actual:
         return None, SPEND_UNAVAILABLE, True, "unknown"

@@ -17,14 +17,16 @@ pub use tools::{CARD_KEY, CWD_KEY, DIFF_KEY, SUPPRESSED, edit_diff, tool_input, 
 /// or the frame, normalized by [`secret_input`]. `session_view_next::secret_card` reads it.
 pub const SECRET_TOOL: &str = "mn_secret";
 
-/// The tool name of the live text of one inline swarm worker (React `worker_delta`, a
-/// `workerStream` bubble). Its input is `{"worker_id", "text"}`, or `{"gone": true}` once the
-/// action ends. `session_view_next::worker_bubble` reads it.
+/// The tool name of the live text of the workers of an inline swarm (`worker_delta`). One part
+/// holds all of them: its input is `{"workers": [text, ...]}` in arrival order, or
+/// `{"gone": true}` once the action ends. `session_view_next::mn::worker` reads it.
 pub const WORKER_TOOL: &str = "mn_worker";
 
-/// The most characters a worker bubble keeps: its newest text. React caps the bubble height
-/// and drops the bubble at the end; this caps the memory too.
+/// The most characters of text that one worker keeps: its newest. Many workers share
+/// `WORKERS_TEXT_CAP`, because each new piece of text sends the whole part again.
 pub const WORKER_TEXT_CAP: usize = 4000;
+const WORKERS_TEXT_CAP: usize = 24_000;
+const WORKER_TEXT_MIN: usize = 200;
 
 /// The secret request of `row` (a stored row or a `secret_request` frame) as React
 /// `appendSecretRequest` keeps it, or `None` with no connector or field. The status of a stored
@@ -892,19 +894,27 @@ impl Turn {
                 let at = match self.workers.iter().position(|(w, _)| *w == worker) {
                     Some(i) => i,
                     None => {
-                        self.step(now, &mut out);
-                        self.close(&mut out);
-                        self.workers.push((worker.clone(), String::new()));
+                        if self.workers.is_empty() {
+                            self.step(now, &mut out);
+                            self.close(&mut out);
+                        }
+                        self.workers.push((worker, String::new()));
                         self.workers.len() - 1
                     }
                 };
+                let cap = (WORKERS_TEXT_CAP / self.workers.len()).clamp(WORKER_TEXT_MIN, WORKER_TEXT_CAP);
                 let buf = &mut self.workers[at].1;
+                // A worker starts a new reply after each tool call, with no space before it.
+                if buf.ends_with(['.', '!', '?', ':']) && chunk.starts_with(char::is_uppercase) {
+                    buf.push('\n');
+                }
                 buf.push_str(chunk);
-                let keep = tail_chars(buf, WORKER_TEXT_CAP).len();
+                let keep = tail_chars(buf, cap).len();
                 if keep < buf.len() {
                     buf.drain(..buf.len() - keep);
                 }
-                let body = json!({"id": worker_part_id(&worker), "name": WORKER_TOOL, "input": {"worker_id": worker, "text": buf}});
+                let texts: Vec<&str> = self.workers.iter().map(|(_, t)| t.as_str()).collect();
+                let body = json!({"id": worker_part_id(&self.workers[0].0), "name": WORKER_TOOL, "input": {"workers": texts}});
                 out.push(self.ev("session.tool.called", body));
             }
             // `tool_prep`: the card of a tool call whose arguments still stream ("Writing x.py").
@@ -1504,10 +1514,10 @@ impl Turn {
         self.wait_hint = hint.filter(|h| !h.trim().is_empty());
     }
 
-    /// The events that drop each worker bubble of the turn (`dropWorkerStreamBubbles`).
+    /// The events that drop the worker text of the turn (`dropWorkerStreamBubbles`).
     fn drop_workers(&mut self, out: &mut Vec<Event>) {
-        for (worker, _) in std::mem::take(&mut self.workers) {
-            self.drop_part(&worker_part_id(&worker), out);
+        if let Some((first, _)) = std::mem::take(&mut self.workers).first() {
+            self.drop_part(&worker_part_id(first), out);
         }
     }
 
@@ -1656,7 +1666,7 @@ pub fn compact_reply_row(reply: &Result<Value, String>, reason: Option<&str>) ->
 /// The kind of the plan tool (React `PLAN_TOOL_KIND`). Its calls are not transcript rows.
 const PLAN_TOOL_KIND: &str = "todo";
 
-/// The part id of the bubble of worker `worker` (React keys a bubble by `worker_id`).
+/// The part id of the worker text of a swarm whose first worker is `worker`.
 fn worker_part_id(worker: &str) -> String {
     format!("worker-{worker}")
 }

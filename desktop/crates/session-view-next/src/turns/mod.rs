@@ -590,8 +590,8 @@ pub fn fold_with_flags<'a>(
                     if gone(payload) {
                         continue;
                     }
-                    // A worker bubble that ended or holds no text draws nothing: no row.
-                    if name == WORKER_TOOL && crate::mn::worker::shown(&payload.input()).is_none() {
+                    // Worker text that ended or is blank draws nothing: no row.
+                    if name == WORKER_TOOL && crate::mn::worker::shown(&payload.input()).is_empty() {
                         continue;
                     }
                     if name == STEER_TOOL || name == APPROVAL_TOOL || name == NOTE_TOOL || name == SECRET_TOOL || name == WORKER_TOOL || top_receipt {
