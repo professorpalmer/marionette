@@ -38,7 +38,9 @@ def test_sync_swarm_attaches_the_pm_cost_receipt(monkeypatch):
     def load(pm_store, job_id):
         loaded.append((pm_store, job_id))
         return {"job_id": job_id, "actual_cost": {"measured_cost_usd": 0.25, "measured_runs": 1, "priced_tasks": 1,
-                                                  "total_marginal_cost_usd": 0.25}}
+                                                  "total_marginal_cost_usd": 0.25,
+                                                  "by_model": {"or/flash": {"calls": 8, "marginal_cost_usd": 0.25, "billing": "api"},
+                                                               "claude-code/opus": {"calls": 2, "marginal_cost_usd": 0.0, "billing": "plan"}}}}
 
     monkeypatch.setattr(receipts, "load_pm_cost_report", load)
     monkeypatch.delenv("HARNESS_ALLOW_DEMO_SWARM", raising=False)
@@ -56,3 +58,5 @@ def test_sync_swarm_attaches_the_pm_cost_receipt(monkeypatch):
     assert action_receipt == badge_receipt
     assert action_receipt["job_id"] == "job_ok" and action_receipt["owner"] == "pm"
     assert action_receipt["spend_usd"] == 0.25
+    told = session._append_action_result.call_args.args[2]
+    assert "Models: claude-code/opus x2 (on the plan), or/flash x8 ($0.2500)\n" in told
