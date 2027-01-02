@@ -841,6 +841,27 @@ mod tests {
         assert!(h.unread_steers("a").is_empty());
     }
 
+    /// The X of a waiting steer: the bubble goes at once, and the text comes after the draft.
+    #[test]
+    #[cfg(feature = "timeline")]
+    fn a_waiting_steer_goes_back_into_the_message_box() {
+        let late = Some("The agent already read this message. The copy remains in your draft.");
+        let failed = Some("Message was not taken back. The copy remains in your draft.");
+        for (reply, rows, error) in [(Ok(json!({"ok": true})), 0, None), (Ok(json!({"ok": false})), 0, late), (Err("connection refused".into()), 1, failed)] {
+            let mut h = host("a");
+            h.start_turn("a", "hi");
+            let path = h.shell.expand(marionette_ui::shell::QUEUE);
+            let receipt = json!({"id": "s1", "original_text": "wrong room", "attachments": [{"kind": "document", "ref": "input:a:d", "name": "map.md"}]});
+            h.shell.get.insert(path, json!({"ok": true, "items": [], "steers": [{"id": "s1", "text": "wrong room"}], "receipts": [receipt]}));
+            h.edit = rune::TextEdit::new("wait");
+            h.take_back_steer("s1", &mut rune::Tx::default());
+            assert!(h.unread_steers("a").is_empty());
+            assert_eq!((h.edit.text.as_str(), h.pasted.len()), ("wait\n\nwrong room", 1));
+            h.on_input(1, reply);
+            assert_eq!((h.unread_steers("a").len(), h.queue_error().as_deref()), (rows, error));
+        }
+    }
+
     /// The turn took the message before the press: no error line.
     #[test]
     fn a_message_that_is_gone_gives_no_error() {

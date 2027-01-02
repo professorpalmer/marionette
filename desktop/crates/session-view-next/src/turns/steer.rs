@@ -2,7 +2,7 @@
 //! It has the bubble of a prompt and a small tag under it. It has no Copy or Edit.
 
 use opencode_kit::model::ToolPayload;
-use rune::{Cursor, El, TextStyle, Tx, col, row, text};
+use rune::{Cursor, El, TextStyle, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
 use crate::mn::{EDGE, EDGE2, MUTED, PANEL, TXT, tone};
@@ -40,31 +40,38 @@ pub struct Waiting {
 }
 
 /// The waiting steers, under the work of the turn (React `WaitingSteers`). "Send now" ends the
-/// running step, and the turn reads all of them at once.
+/// running step, and the turn reads all of them at once. The X takes one back.
 pub fn waiting<S: TimelineHost>(s: &S, p: &Pal, session: &str) -> Option<El> {
     let list = s.waiting_steers(session);
     let last = list.len().checked_sub(1)?;
     let sending = list.iter().any(|w| w.sending);
     let rows = list.into_iter().enumerate().map(|(i, w)| {
-        let foot = (i == last).then(|| send_now::<S>(w.id.clone(), sending));
+        // "Send now" sends all of them, so there is one.
+        let now = (i == last).then(|| send_now::<S>(w.id.clone(), sending));
+        let back = (!sending).then(|| take_back::<S>(w.id.clone()));
+        let foot = Some(row().mt(mn_rem(0.125)).gap(mn_rem(0.25)).children(back).children(now));
         bubble(s, p, session, &format!("wait-{}", w.id), &w.text, w.files.as_deref(), foot)
     });
     Some(col().key("waiting-steers").w_full().children(rows))
 }
 
+fn button(key: &'static str, label: &'static str, help: &'static str) -> El {
+    row().key(key).role("button").label(label).help(help).min_h(24.0).center().radius(mn_rem(0.375)).fill(tone(PANEL, 1.0)).border(1.0, tone(EDGE, 0.6))
+}
+
+fn take_back<S: TimelineHost>(id: String) -> El {
+    button("take-back", "Take back", "Take this message back. It goes into the message box.")
+        .min_w(24.0)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .hover_group_pointer()
+        .hover_fill(tone(EDGE2, 0.6))
+        .child(icon(&crate::mn::plan::X, 11.0).color(tone(MUTED, 1.0)).group_color(tone(TXT, 1.0)))
+        .on_press(move |s: &mut S, tx: &mut Tx| s.take_back_steer(&id, tx))
+}
+
 fn send_now<S: TimelineHost>(id: String, sending: bool) -> El {
-    let b = row()
-        .key("send-now")
-        .role("button")
-        .label("Send now")
-        .help("Do not wait for the running step. A running command goes on in the background.")
-        .mt(mn_rem(0.125))
-        .px(mn_rem(0.5) + 1.0)
-        .min_h(24.0)
-        .center()
-        .radius(mn_rem(0.375))
-        .fill(tone(PANEL, 1.0))
-        .border(1.0, tone(EDGE, 0.6));
+    let b = button("send-now", "Send now", "Do not wait for the running step. A running command goes on in the background.").px(mn_rem(0.5) + 1.0);
     let words = text("Send now").font(NOW).color(tone(MUTED, 1.0)).nowrap();
     if sending {
         return b.opacity(0.5).child(words);

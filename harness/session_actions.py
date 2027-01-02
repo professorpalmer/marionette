@@ -196,6 +196,9 @@ class SessionActionStore:
         self._inflight = {}
         return dropped
 
+    def remove(self, action_id: str) -> None:
+        self._actions = [a for a in self._actions if a.id != action_id]
+
     def put_back(self, actions: Iterable[SessionAction]) -> None:
         """Waiting actions that *clear* gave, in front of newer ones."""
         self._actions = [*actions, *self._actions]

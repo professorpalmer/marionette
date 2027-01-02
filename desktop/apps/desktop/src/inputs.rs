@@ -42,6 +42,8 @@ enum Pending {
     Queue { session: String, fail: &'static str },
     /// The X of a row.
     Remove { session: String },
+    /// The X of a waiting steer. Its text is in the draft.
+    TakeBack { session: String, id: String },
 }
 
 #[derive(Default)]
@@ -306,18 +308,34 @@ impl Host {
     /// composer, then the item leaves the queue. The copy comes first, so a failed removal loses
     /// nothing. An item that does not fit stays in the queue.
     pub fn queue_edit(&mut self, item: &mn_composer::queue::Item, tx: &mut Tx) {
-        let Some(session) = self.shell.active.clone() else { return };
+        if self.copy_to_draft(item, tx).is_some() {
+            self.queue_remove(&item.id, Some("Queued prompt was not removed. The copy remains in your draft."));
+        }
+    }
+
+    /// The X of a waiting steer: as [`Self::queue_edit`]. The bubble goes at once.
+    pub fn take_back_steer(&mut self, id: &str, tx: &mut Tx) {
+        let Some(item) = self.shell.get(QUEUE).and_then(|v| mn_composer::queue::steer(v, id)) else { return };
+        let Some(session) = self.copy_to_draft(&item, tx) else { return };
+        self.inputs.read.insert(item.id.clone());
+        let body = json!({"id": item.id, "session_id": session});
+        self.post_input("/api/session/queue", body, Pending::TakeBack { session, id: item.id });
+    }
+
+    /// The content of `item` goes into the composer of the open chat. `None`: it does not fit.
+    fn copy_to_draft(&mut self, item: &mn_composer::queue::Item, tx: &mut Tx) -> Option<String> {
+        let session = self.shell.active.clone()?;
         // The end of an open edit puts the older draft back over the composer text.
         if self.edits.state.busy() || self.edits.state.can_revert() {
             self.inputs.errors.insert(session, EDIT_OPEN.into());
-            return;
+            return None;
         }
-        let images =self.pasted.iter().filter(|p| p.is_image()).count();
+        let images = self.pasted.iter().filter(|p| p.is_image()).count();
         let original = match mn_composer::queue::edit_original(item, &session, images) {
             Ok(o) => o,
             Err(e) => {
                 self.inputs.errors.insert(session, e);
-                return;
+                return None;
             }
         };
         for q in &original.input.items {
@@ -345,7 +363,7 @@ impl Host {
         tx.focus(FIELD, false);
         // The copy is a new input (`inputRetryKeys.copied`).
         self.retry_keys.copied(&session);
-        self.queue_remove(&item.id, Some("Queued prompt was not removed. The copy remains in your draft."));
+        Some(session)
     }
 
     /// The reply of a `Cmd::Input` post.
@@ -408,6 +426,18 @@ impl Host {
                     self.inputs.errors.remove(&session);
                 } else {
                     self.inputs.errors.insert(session, failure(&res, "Queued prompt was not removed."));
+                }
+                self.refresh_queue();
+            }
+            Pending::TakeBack { session, id } => {
+                if ok {
+                    self.inputs.errors.remove(&session);
+                } else if res.is_ok() {
+                    self.inputs.errors.insert(session, "The agent already read this message. The copy remains in your draft.".into());
+                } else {
+                    // It still waits, so it shows again.
+                    self.inputs.read.remove(&id);
+                    self.inputs.errors.insert(session, failure(&res, "Message was not taken back. The copy remains in your draft."));
                 }
                 self.refresh_queue();
             }

@@ -1561,6 +1561,11 @@ impl TimelineHost for Host {
         tx.instant();
     }
     #[cfg(feature = "timeline")]
+    fn take_back_steer(&mut self, id: &str, tx: &mut Tx) {
+        Host::take_back_steer(self, id, tx);
+        tx.instant();
+    }
+    #[cfg(feature = "timeline")]
     fn dismiss_plan(&mut self, session: &str, tx: &mut Tx) {
         self.plan_dismiss(session);
         tx.instant();
