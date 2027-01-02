@@ -263,6 +263,7 @@ def _resolve_positive_rates(
     active_fallback: tuple | None = None,
 ) -> tuple | None:
     """Resolve positive list rates: registry → pmharness → optional active pilot."""
+    model_id = str(model_id or "")  # a damaged row can have a number here
     pin, pout = _registry_rates(model_id, registry or [])
     if pin > 0:
         return pin, pout

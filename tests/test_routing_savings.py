@@ -337,3 +337,9 @@ def test_registry_rates_ids_of_only_punctuation_are_not_one_model():
     registry = [_registry_spec(".", input_per_mtok_usd=1.0, output_per_mtok_usd=1.0)]
     assert _registry_rates("-", registry) == (0.0, 0.0)
     assert _registry_rates(".", registry) == (pytest.approx(1.0), pytest.approx(1.0))
+
+
+def test_a_number_as_the_model_of_a_damaged_row_has_no_price():
+    from harness.api.routing_savings import _resolve_positive_rates
+
+    assert _resolve_positive_rates(5, []) is None
