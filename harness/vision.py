@@ -549,6 +549,8 @@ def pilot_supports_native_images(
         return stated
 
     model_id = (model or getattr(real, "model", "") or "").strip()
+    if (str(getattr(provider, "name", "") or ""), model_id) in _REFUSED_IMAGES:
+        return False
     api_mode = wire_api_mode(provider, model_id)
     if api_mode and api_mode not in _NATIVE_IMAGE_API_MODES:
         return False
@@ -576,6 +578,61 @@ def pilot_supports_native_images(
     if api_mode in ("anthropic_messages", "gemini_native") and model_id:
         return True
     return False
+
+
+# Models that refused pictures in this run of the app, as (provider, model).
+# The catalogs can be wrong about a model, and its own answer is not.
+_REFUSED_IMAGES: set = set()
+IMAGE_NOT_SENT = "[picture not shown: this model takes no pictures. Do not guess what it shows.]"
+
+
+def _has_images(messages) -> bool:
+    return any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for message in messages if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"])
+
+
+def _pilot_route(session) -> tuple:
+    provider = resolve_provider_for_spec(getattr(getattr(session, "config", None), "driver", "") or "")
+    return provider, str(getattr(getattr(session, "pilot", None), "model", "") or "")
+
+
+def note_images_refused(session, error: str) -> bool:
+    """Remember that the pilot refused pictures. True when a new try without them can help."""
+    from pmharness.drivers.error_classifier import refuses_images
+    from pmharness.drivers.retry import extract_status
+
+    if not refuses_images(extract_status(error), error) or not _has_images(session._history):
+        return False
+    provider, model = _pilot_route(session)
+    key = (str(getattr(provider, "name", "") or ""), model)
+    if key in _REFUSED_IMAGES or pilot_image_input_override():
+        return False
+    _REFUSED_IMAGES.add(key)
+    return True
+
+
+def outbound_without_images(session, messages: list) -> list:
+    """*messages* with a text in place of each picture, when the pilot takes none.
+
+    Only the copy for the provider changes. The chat keeps its pictures, and a
+    model with vision sees them again (idea from Nola and a0lite).
+    """
+    if not _has_images(messages):
+        return messages
+    provider, model = _pilot_route(session)
+    stated = pilot_image_input_override()
+    refused = (str(getattr(provider, "name", "") or ""), model) in _REFUSED_IMAGES
+    if stated or not (refused or stated is False or model_image_input(provider, model) is False):
+        return messages
+    return [
+        {**message, "content": [
+            {"type": "text", "text": IMAGE_NOT_SENT}
+            if isinstance(part, dict) and part.get("type") == "image_url" else part
+            for part in message["content"]]}
+        if isinstance(message.get("content"), list) else message
+        for message in messages]
 
 
 def native_multimodal_user_content(text: str, image_paths: list) -> list:

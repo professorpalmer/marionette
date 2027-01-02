@@ -41,8 +41,12 @@ from pmharness.stream_snapshot import absorb_stream_snapshot
 from .metering import metered
 from .tool_args import settle_tool_arguments
 
-_SUCCESS_CHAT_FINISH = frozenset({"stop", "stop_sequence", "end_turn"})
-_TOOL_CHAT_FINISH = frozenset({"tool_calls", "function_call"})
+_SUCCESS_CHAT_FINISH = frozenset({"stop", "stop_sequence", "end_turn", "eos", "end"})
+_TOOL_CHAT_FINISH = frozenset({"tool_calls", "tool_call", "function_call"})
+# The provider ended the reply for a fault on its side, so the same request can
+# work a moment later (list from Hermes Agent, MIT, Nous Research).
+_FAULT_CHAT_FINISH = frozenset({
+    "insufficient_system_resource", "aborted", "network_error", "error_finish"})
 
 # llama-server sends one progress chunk per prompt batch while it reads a long
 # prompt and emits no tokens. The drain needs a sign of life well inside its
@@ -228,6 +232,8 @@ def _openai_chat_terminal(
                 "but tool arguments were truncated",
             )
         return "stop", None
+    if finish.replace("-", "_") in _FAULT_CHAT_FINISH:
+        return "error", f"the provider stopped for a fault on its side (finish_reason={finish_raw}), please retry"
     if finish_raw:
         return (
             "incomplete",

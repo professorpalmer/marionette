@@ -74,6 +74,7 @@ from .pilot import (
 from .wiki import WikiClient
 from .history_display import display_from_history
 from .text_clean import clean_say, replace_lone_surrogates, replace_lone_surrogates_in_json
+from .agent_work import while_agent_works
 from .checkpoints import CheckpointStore
 from .tool_dispatch import (
     ToolDispatchMixin,
@@ -2338,6 +2339,7 @@ class ConversationalSession(
             self._checkpoints = store
         return store if getattr(store, "_enabled", False) else None
 
+    @while_agent_works
     def _restore_workspace_for_rewind(self, user_ordinal: int) -> dict:
         """Restore workspace files for edit-prior rewind, or report honesty.
 
@@ -2370,6 +2372,7 @@ class ConversationalSession(
                 checkpoint_id,
                 session_id=sid,
                 expected_repo=store.repo,
+                keep=frozenset(store.user_changed_files(user_ordinal, session_id=sid)),
             )
         except Exception as exc:
             return {
@@ -2393,6 +2396,7 @@ class ConversationalSession(
             "checkpoint_id": checkpoint_id,
             "auto_snapshot_id": result.get("auto_snapshot_id"),
             "restored_files": list(result.get("restored_files") or []),
+            "kept_files": list(result.get("kept_files") or []),
             "workspace_notice": None,
         }
 
@@ -2530,10 +2534,13 @@ class ConversationalSession(
             self.pilot._harness_session_id = None
 
         removed = len(display) - display_index
+        kept = list(workspace.get("kept_files") or [])
         if workspace.get("workspace_restored"):
+            more = f" and {len(kept) - 3} more" if len(kept) > 3 else ""
             notice = (
                 f"Editing from that message ({removed} turn item(s) set aside; "
                 "workspace restored to that turn's checkpoint). "
+                + (f"Kept as they are, because they changed after that turn: {', '.join(kept[:3])}{more}. " if kept else "") +
                 "Resubmit the edited text to start a new turn, or Cancel to restore."
             )
         else:
@@ -2564,6 +2571,7 @@ class ConversationalSession(
             "workspace_restored": bool(workspace.get("workspace_restored")),
             "checkpoint_id": workspace.get("checkpoint_id"),
             "restored_files": list(workspace.get("restored_files") or []),
+            "kept_files": kept,
         }
 
     def rewind_to_display_index(self, display_index: int) -> dict:
@@ -2584,6 +2592,7 @@ class ConversationalSession(
                 ordinal += 1
         return {"ok": False, "error": "can only rewind from a user message"}
 
+    @while_agent_works
     def restore_rewind_stash(self) -> dict:
         """Restore the transcript tail saved by the last successful rewind.
 
@@ -3777,6 +3786,8 @@ class ConversationalSession(
             getattr(self, '_display_transcript', None) or (),
             str(getattr(getattr(self, 'config', None), 'driver', '') or ''),
         )
+        from .vision import outbound_without_images
+        outbound = outbound_without_images(self, outbound)
         # These fields are ours. A strict server refuses a field that it does not know.
         private = ('input_id', 'input_ids', 'source', 'secret_request_resume')
         outbound = [{key: value for key, value in message.items()
@@ -4139,6 +4150,10 @@ class ConversationalSession(
             cls = _ec.classify(status, s)
         except Exception:
             cls = None
+
+        if _ec.is_certificate_fault(s):
+            return ("pilot: the security certificate of the provider address did not pass the check, so nothing "
+                    "was sent. A proxy, a VPN, a security program or a wrong computer clock can cause this." + tail)
 
         # A model id the provider serves only on another endpoint (OpenRouter
         # ":batch" variants serve /api/v1/batches, not chat).
@@ -4539,6 +4554,7 @@ class ConversationalSession(
             self._accumulate_session_meters(cache_read_tokens=sum_cached)
         return (sum_in, sum_out, sum_cached)
 
+    @while_agent_works
     def _apply_worker_patch(
         self, artifacts: list, job_id: str = "", repo: str = "",
     ) -> tuple[bool, list[str], str]:

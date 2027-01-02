@@ -405,13 +405,73 @@ class CheckpointStore:
         with _META_LOCK:
             checkpoints = self._list_raw_checkpoints()
             changed = False
+            moved: dict[str, Any] = {}
             for checkpoint in checkpoints:
                 key = _turn_key(checkpoint)
                 if key is not None and key[0] == sid and key[1] >= user_ordinal:
                     del checkpoint["user_ordinal"]
                     changed = True
+                    # The files of the user stay on disk, so an older turn keeps the record.
+                    if checkpoint.get("user_work"):
+                        moved.setdefault("user_work", []).extend(checkpoint.pop("user_work"))
+                    if checkpoint.get("tree_after"):
+                        moved["tree_after"] = checkpoint.pop("tree_after")
+            turn = self._latest_turn(checkpoints, session_id) if moved else None
+            if turn is not None:
+                turn["user_work"] = (turn.get("user_work") or []) + moved.pop("user_work", [])
+                turn.update(moved)
             if changed:
                 self._write_checkpoints(checkpoints)
+
+    def _latest_turn(self, checkpoints: list[dict[str, Any]], session_id: Optional[str]) -> Optional[dict[str, Any]]:
+        """The first checkpoint of the newest turn of this session that has one."""
+        sid = self._resolve_session_id(session_id) or ""
+        keys = [key for cp in checkpoints if (key := _turn_key(cp)) is not None and key[0] == sid]
+        return next((cp for cp in checkpoints if keys and _turn_key(cp) == keys[-1]), None)
+
+    def note_agent_work(self, working: bool, session_id: Optional[str] = None) -> None:
+        """Record the files on disk when the agent stops its work and when it starts again.
+
+        What changes between the two is the work of the user, and "Edit
+        message" keeps it. The pairs of trees belong to the turn before them.
+        Without a checkpoint of a turn there is nothing to keep files from.
+        """
+        if not self._enabled or time.monotonic() < _TOO_SLOW_UNTIL.get(self.repo, 0.0):
+            return
+        turn = self._latest_turn(self._list_raw_checkpoints(), session_id)
+        if turn is None or (working and not turn.get("tree_after")):
+            return
+        try:
+            tree = self._write_worktree_tree()
+        except subprocess.TimeoutExpired:
+            _TOO_SLOW_UNTIL[self.repo] = time.monotonic() + CHECKPOINT_RETRY_AFTER
+            return
+        with _META_LOCK:
+            checkpoints = self._list_raw_checkpoints()
+            turn = self._latest_turn(checkpoints, session_id)
+            if turn is None:
+                return
+            if not working:
+                turn["tree_after"] = tree
+            else:
+                before = turn.pop("tree_after", None)
+                if before and before != tree:
+                    turn.setdefault("user_work", []).append([before, tree])
+            self._write_checkpoints(checkpoints)
+
+    def user_changed_files(self, user_ordinal: int, session_id: Optional[str] = None) -> set[str]:
+        """Files that changed after turn ``user_ordinal`` while the agent did not work."""
+        sid = self._resolve_session_id(session_id) or ""
+        pairs: list[list[str]] = []
+        for checkpoint in self._list_raw_checkpoints():
+            key = _turn_key(checkpoint)
+            if key is None or key[0] != sid or key[1] < user_ordinal:
+                continue
+            pairs += checkpoint.get("user_work") or []
+        return {name for old, new in pairs for name in self._changed_names(old, new)}
+
+    def _changed_names(self, old: str, new: str) -> list[str]:
+        return self._git_names("diff-tree", "-r", "-z", "--name-only", "--no-renames", "--relative", old, new)
 
     def find_rewind_checkpoint(
         self,
@@ -512,11 +572,12 @@ class CheckpointStore:
         checkpoint_id: str,
         session_id: Optional[str] = None,
         expected_repo: Optional[str] = None,
+        keep: frozenset = frozenset(),
     ) -> dict[str, Any]:
         """
         Restores the working tree files to match the checkpoint,
         without moving HEAD/branch. Auto-snapshots the current state first
-        so restore is undoable.
+        so restore is undoable. A file in ``keep`` stays as it is.
         """
         if not self._enabled:
             return {
@@ -546,7 +607,7 @@ class CheckpointStore:
 
             # The auto-snapshot has no copy of a file that the user cannot read,
             # so a restore over that file has no way back.
-            for f_rel in sorted(checkpoint_files - current_files):
+            for f_rel in sorted(checkpoint_files - current_files - keep):
                 abs_path = os.path.join(self.repo, f_rel)
                 if os.path.isfile(abs_path) and not os.access(abs_path, os.R_OK):
                     return {
@@ -556,7 +617,7 @@ class CheckpointStore:
                     }
 
             # 3. Delete files created since the checkpoint (untracked/new)
-            to_delete = current_files - checkpoint_files
+            to_delete = current_files - checkpoint_files - keep
             for f_rel in to_delete:
                 # The parent only: the file can be a link, and its target stays.
                 parent, name = os.path.split(os.path.join(self.repo, f_rel))
@@ -574,19 +635,24 @@ class CheckpointStore:
             # A checkpoint with no files has nothing to check out, and git
             # calls that an error.
             env = {**os.environ, **self._filters_off(checkpoint_id)}
-            if checkpoint_files:
+            to_write = checkpoint_files - keep
+            if to_write:
+                # The names go on stdin: a long list does not fit a Windows command line.
+                names = b"\0".join(os.fsencode(name) for name in sorted(to_write)) + b"\0" if keep else None
                 checkout_res = subprocess.run(
-                    ["git", *git_extra_args(), "checkout", checkpoint_id, "--", "."],
+                    ["git", *git_extra_args(), "checkout", checkpoint_id, "--", "."] if names is None else
+                    ["git", "--literal-pathspecs", *git_extra_args(), "checkout",
+                     "--pathspec-from-file=-", "--pathspec-file-nul", checkpoint_id],
                     cwd=self.repo,
                     env=env,
+                    input=names,
                     capture_output=True,
-                    text=True, encoding="utf-8", errors="replace",
                     timeout=CHECKPOINT_GIT_TIMEOUT,
                 )
                 if checkout_res.returncode != 0:
                     return {
                         "ok": False,
-                        "error": f"Git checkout failed during restore: {checkout_res.stderr.strip()}",
+                        "error": f"Git checkout failed during restore: {checkout_res.stderr.decode('utf-8', 'replace').strip()}",
                         "auto_snapshot_id": auto_snapshot_id,
                     }
 
@@ -601,7 +667,10 @@ class CheckpointStore:
 
             return {
                 "ok": True,
-                "restored_files": sorted(_shown(name) for name in checkpoint_files),
+                "restored_files": sorted(_shown(name) for name in to_write),
+                "kept_files": sorted(
+                    _shown(name) for name in keep & set(self._changed_names(checkpoint_id, auto_snapshot_id))
+                ) if keep else [],
                 "auto_snapshot_id": auto_snapshot_id,
             }
 

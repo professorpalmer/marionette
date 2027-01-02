@@ -5,6 +5,7 @@ import os
 import subprocess
 import types
 
+from harness.agent_work import agent_starts, agent_stops
 from harness.checkpoints import CheckpointStore
 from harness.conversation import ConversationalSession
 
@@ -213,3 +214,61 @@ def test_rewind_hint_mismatch_picks_nearest_matching_row(tmp_path):
     # A hint no row shows keeps the ordinal row.
     s.restore_rewind_stash()
     assert s.rewind_to_user_ordinal(1, text_hint="edited elsewhere")["prefill"] == "other"
+
+
+def _turns(s, count):
+    s._display_transcript = [
+        {"type": "message", "role": role, "text": f"{role} {n}"} for n in range(count) for role in ("user", "assistant")]
+    s._history = [{"role": "system", "content": "sys"}] + [
+        {"role": row["role"], "content": row["text"]} for row in s._display_transcript]
+
+
+def _agent_turn(s, ordinal, work):
+    agent_starts(s)
+    s._checkpoints.snapshot(label="t", trigger="write_file", session_id=s.harness_session_id, user_ordinal=ordinal)
+    work()
+    agent_stops(s)
+
+
+def test_a_rewind_keeps_what_the_user_changed_after_a_turn(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 2)
+    _agent_turn(s, 0, lambda: [(repo / name).write_text("agent\n") for name in ("a.txt", "b.txt", "tracked.txt")])
+    (repo / "b.txt").write_text("user between turns\n")
+    _agent_turn(s, 1, lambda: (repo / "c.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    (repo / "tracked.txt").write_text("user\n")
+
+    res = s.rewind_to_user_ordinal(1)
+    assert res["kept_files"] == ["mine.txt", "tracked.txt"]
+    assert "mine.txt" in res["notice"]
+    assert not (repo / "c.txt").exists() and (repo / "a.txt").exists()
+
+    # A second step back takes the work of the agent, not our own restore and not the user's files.
+    res = s.rewind_to_user_ordinal(0)
+    assert res["kept_files"] == ["b.txt", "mine.txt", "tracked.txt"]
+    assert not (repo / "a.txt").exists()
+    assert (repo / "b.txt").read_text() == "user between turns\n"
+    assert (repo / "tracked.txt").read_text() == "user\n"
+
+
+def test_the_work_of_the_user_survives_a_replaced_turn(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 2)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    _agent_turn(s, 1, lambda: (repo / "b.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    s.rewind_to_user_ordinal(1)
+    (repo / "later.txt").write_text("user\n")
+    s._checkpoints.forget_turns_from(1, session_id=s.harness_session_id)
+    _turns(s, 2)
+    _agent_turn(s, 1, lambda: (repo / "b.txt").write_text("agent again\n"))
+
+    assert s.rewind_to_user_ordinal(0)["kept_files"] == ["later.txt", "mine.txt"]
+    assert not (repo / "a.txt").exists() and not (repo / "b.txt").exists()

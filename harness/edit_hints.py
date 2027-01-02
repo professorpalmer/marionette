@@ -144,6 +144,63 @@ def whitespace_near_miss_hint(content: str, old_str: str) -> Optional[str]:
     return None
 
 
+_CLOSE_LINES = 12
+_CLOSE_LINE_CHARS = 160
+_CLOSE_SCAN_LINES = 20_000
+_CLOSE_FLOOR = 0.6
+
+
+def _pairs(text: str) -> set:
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+def closest_lines_hint(content: str, old_str: str) -> Optional[str]:
+    """The numbered lines of the file that ``old_str`` comes closest to, or None.
+
+    The pilot then corrects the edit in one step and does not read the file
+    again. Equal lines vote for the place of the text, and half of them must
+    agree. With no such place, the letter pairs of the longest line decide.
+    (Idea from OpenCode, MIT.)
+    """
+    lines = content.split("\n")[:_CLOSE_SCAN_LINES]
+    have = ["".join(line.split()) for line in lines]
+    want = ["".join(line.split()) for line in old_str.split("\n")[:400]]
+    solid = [i for i, line in enumerate(want) if len(line) > 1]
+    if not solid:
+        return None
+    wanted = {want[i] for i in solid}
+    places: dict = {}
+    for n, line in enumerate(have):
+        if line in wanted:
+            places.setdefault(line, []).append(n)
+    votes: dict = {}
+    for i in solid:
+        for n in places.get(want[i], ())[:50]:
+            votes[n - i] = votes.get(n - i, 0) + 1
+    start = max(votes, key=lambda at: (votes[at], -at)) if votes else 0
+    if not votes or votes[start] * 2 < len(solid):
+        key = max(solid, key=lambda i: len(want[i]))
+        target = _pairs(want[key])
+        best, line_no = 0.0, 0
+        for n, line in enumerate(have):
+            pairs = _pairs(line)
+            score = 2 * len(target & pairs) / ((len(target) + len(pairs)) or 1)
+            if score > best:
+                best, line_no = score, n
+        if best < _CLOSE_FLOOR:
+            return None
+        start = line_no - key
+    end = min(len(have), start + len(want))
+    first = max(0, start)
+    wrong = next((n for n in range(first, end) if have[n] != want[n - start]), first)
+    if wrong >= first + _CLOSE_LINES:
+        first = wrong - _CLOSE_LINES // 2
+    shown = range(first, min(end, first + _CLOSE_LINES))
+    return "The closest lines of the file are:\n" + "\n".join(
+        f"  L{n + 1}: {lines[n].rstrip()[:_CLOSE_LINE_CHARS]}{'...' if len(lines[n].rstrip()) > _CLOSE_LINE_CHARS else ''}"
+        for n in shown)
+
+
 def verify_written_text(path: str, expected: str) -> Optional[str]:
     """Re-read ``path`` and return an error message when it differs.
 

@@ -235,6 +235,16 @@ _CONTEXT_PATTERNS = [
     # length of 8192." (Idea from domyn-agents, Apache-2.0.)
     "exceeds the available context size", "exceed_context_size_error",
 ]
+# More hosts that name the window in their own words (texts from Hermes Agent,
+# MIT, Nous Research): LM Studio, Z.AI, BytePlus, DashScope, DeepInfra,
+# Together, SGLang, SiliconFlow, TGI. And a cap on the number of messages
+# (Azure 2048, OpenAI 16384): a smaller history fixes that too.
+_CONTEXT_TEXTS = re.compile(
+    r"cannot truncate prompt with n_keep|prompt too long|input exceeds the context limit"
+    r"|range of input length should be|exceeds maximum input length|maximum allowed input length"
+    r"|input length \(\d+ tokens\) exceeds|prompt\S*(?: length| \(\d+\))? must be less than max_seq_len"
+    r"|`?inputs`? must have less than \d+ tokens"
+    r"|invalid '(?:messages|input)': array too long")
 # The encoder prompt of vLLM is a picture or a sound: a smaller history does not fix it.
 _DECODER_PROMPT_TOO_LONG = re.compile(
     r"\bdecoder prompt \(length \d+\) is longer than the maximum model length")
@@ -346,6 +356,28 @@ _ACCOUNT_DENIAL_PATTERNS = [
 ]
 
 
+# The model takes text only. A text about the format, the size or the address
+# of one picture is another fault.
+_IMAGES_REFUSED = re.compile(
+    r"(?:does(?: not|n't)|do not|cannot|not) (?:currently )?(?:support|accept|take)(?:ing)? "
+    r"(?:\w+ ){0,2}(?:images?|image_url|vision|multimodal)\b(?! (?:formats?|types?|sizes?|urls?|larger|of|with|over))"
+    r"|images?(?:_url)?(?: (?:inputs?|content|parts?|understanding))? (?:is|are) not (?:supported|accepted|allowed|enabled)"
+    r"|no endpoints found that support image"
+    r"|unknown variant `?image_url|image_url is only supported by"
+    r"|(?:is )?not a multimodal model")
+
+
+def refuses_images(http_status: Optional[int], message: Optional[str] = None) -> bool:
+    """True when the provider says that this model takes no pictures."""
+    return http_status not in (401, 403, 429) and bool(_IMAGES_REFUSED.search(_norm(message)))
+
+
+def is_certificate_fault(message: Optional[str]) -> bool:
+    """True when the certificate of the host did not pass. Each retry fails the same way."""
+    msg = _norm(message)
+    return "certificate_verify_failed" in msg or "certificate verify failed" in msg
+
+
 def key_scoped_failure(http_status: Optional[int], message: Optional[str] = None) -> bool:
     """True when the failure belongs to the key, so a pool can try its next key."""
     if http_status in (402, 429):
@@ -378,7 +410,7 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     )
     if not throttled and (
         any(p in msg for p in _CONTEXT_PATTERNS) or media_or_size_limit(msg)
-        or _DECODER_PROMPT_TOO_LONG.search(msg)
+        or _DECODER_PROMPT_TOO_LONG.search(msg) or _CONTEXT_TEXTS.search(msg)
     ):
         # Guard: a 401 mentioning a context hint is still auth.
         if http_status not in (401, 403):
@@ -386,7 +418,7 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
 
     # A refused request fails the same way again, also when a relay sends it
     # with a 5xx status. The key is fine.
-    if any(p in msg for p in _POLICY_PATTERNS):
+    if any(p in msg for p in _POLICY_PATTERNS) or (http_status is None and is_certificate_fault(msg)):
         return ErrorClass.FATAL
 
     if (http_status is None or http_status >= 500) and any(

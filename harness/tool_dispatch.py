@@ -415,6 +415,21 @@ def _rg_query(query: str, fixed: bool) -> "tuple[list, str]":
         r"(?:\r?\n)" if newline and not in_class else text for text, newline, in_class in pieces)
 
 
+def _rg_glob_args(glob: str) -> list:
+    """ripgrep arguments for the file filter of a search.
+
+    ``--glob "*.js"`` is stronger than .gitignore: it brings back node_modules
+    and each other ignored or hidden file. A pattern of a file name goes as a
+    file type, which ignored files do not pass. A glob with a folder, an
+    exclusion, a hidden name or one exact name asks for that place, so it stays
+    (idea from Kilo Code through Hermes Agent, MIT).
+    """
+    name = glob[3:] if glob.startswith("**/") else glob
+    if name.startswith(("!", ".")) or "/" in name or ":" in name or not re.search(r"[*?\[{]", name):
+        return ["--glob", glob]
+    return ["--type-add", "pilotglob:" + name, "--type", "pilotglob"]
+
+
 def _regex_spans_lines(query: str) -> bool:
     """True when the regex *query* can match a newline, also in a class.
 
@@ -1548,7 +1563,7 @@ class ToolDispatchMixin:
         if options.case_insensitive:
             cmd.append("--ignore-case")
         if options.glob:
-            cmd += ["--glob", options.glob]
+            cmd += _rg_glob_args(options.glob)
         if options.files_only:
             cmd.append("--files-with-matches")
         elif options.context_lines:
@@ -1780,7 +1795,7 @@ class ToolDispatchMixin:
         elif kind != PROBE_LITERAL:
             return 0
         if glob:
-            cmd += ["--glob", glob]
+            cmd += _rg_glob_args(glob)
         if kind == PROBE_HIDDEN:
             # .git is hidden but is never what the pilot meant to search. The last glob wins.
             cmd.append("--glob=!.git")
@@ -2867,6 +2882,7 @@ class ToolDispatchMixin:
                 describe_match_locations,
                 is_edit_already_applied,
                 verify_written_text,
+                closest_lines_hint,
                 whitespace_near_miss_hint,
             )
 
@@ -2899,7 +2915,8 @@ class ToolDispatchMixin:
                     f"edit_file: old_str not found in {act.path} "
                     f"(it must match the existing text EXACTLY, including whitespace/indentation)"
                 )
-                near_miss = whitespace_near_miss_hint(original_content, old_str)
+                near_miss = (whitespace_near_miss_hint(original_content, old_str)
+                             or closest_lines_hint(original_content, old_str))
                 if near_miss:
                     message += f"\n{near_miss}"
                 return False, "not_found", message
