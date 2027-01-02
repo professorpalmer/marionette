@@ -27,3 +27,9 @@ pub fn enter_line(edit: &mut rune::TextEdit, ev: &rune::KeyEvent) -> bool {
     }
     enter
 }
+
+/// The box around a field with more than one line, at most `height` high. The text stays in it and
+/// scrolls. Rune draws the text of a field past the height of the field, also with a scroll on it.
+pub fn field_box(key: impl Into<String>, height: f32, input: rune::El) -> rune::El {
+    rune::col().key(key.into()).w_full().max_h(height).scroll(rune::ScrollSpec::default()).child(input.w_full())
+}

@@ -19,6 +19,8 @@ const FIELD: &str = "quote.card_reply";
 const FIELD_KEY: &str = "quote-card-reply";
 /// The message field of the composer (`mn_composer::FIELD_KEY`).
 const COMPOSER_FIELD: &str = "composer-field";
+/// The reply field grows with its lines up to this height, then scrolls, as the message field does.
+const REPLY_MAX_H: f32 = 200.0;
 
 /// `text-ui-12`.
 const UI12: TextStyle = tokens::ui(12.0, 400.0).lh(18.0);
@@ -197,7 +199,8 @@ fn bounds(rects: &[[f32; 4]]) -> Option<[f32; 4]> {
 }
 
 /// The Quote button or the reply card, over the window, 6 pt above the selection
-/// (`FloatingBar side="top" sideOffset={6} align="center"`).
+/// (`FloatingBar side="top" sideOffset={6} align="center"`). With no room there it is under the
+/// selection, and with no room at both sides it starts at the top of the window.
 pub fn view(s: &Host, cx: &mut Cx<Host>) -> Option<El> {
     let card = s.quote_card.card.as_ref()?;
     if s.shell.active.as_deref() != Some(card.session.as_str()) {
@@ -210,21 +213,19 @@ pub fn view(s: &Host, cx: &mut Cx<Host>) -> Option<El> {
     } else {
         cx.mark_texts(card.marks.iter().cloned());
     }
-    let [ax, ay, aw, _] = card.anchor.get()?;
-    let (win_w, _) = cx.window_size();
+    let [ax, ay, aw, ah] = card.anchor.get()?;
+    let (win_w, win_h) = cx.window_size();
     let c = colors();
-    let (body, w) = match card.step {
-        Step::Offer => (offer().keeps_text_selection(), 84.0),
-        Step::Reply => (reply_card(s, &card.quote), (win_w - 32.0).min(320.0)),
+    // `room`: the most height that the bar can get.
+    let (body, w, room) = match card.step {
+        Step::Offer => (offer().keeps_text_selection(), 84.0, 40.0),
+        Step::Reply => (reply_card(s, &card.quote), (win_w - 32.0).min(320.0), REPLY_MAX_H + 80.0),
     };
     let x = (ax + aw / 2.0 - w / 2.0).clamp(16.0, (win_w - w - 16.0).max(16.0));
     let shell = match card.step {
         Step::Offer => row().radius(tokens::rem(0.5)).padding(2.0),
         Step::Reply => col().w(w).radius(tokens::rem(0.75)).padding(tokens::rem(0.625)).gap(tokens::rem(0.5)),
     };
-    // The holder ends 6 pt above the selection, and the bar sits at its bottom, so the bar does
-    // not need to know its own height. Above the window top, the bar starts at the top.
-    let bottom = (ay - 6.0).max(8.0);
     let bar = shell
             .key("quote-bar")
             .role("dialog")
@@ -233,7 +234,15 @@ pub fn view(s: &Host, cx: &mut Cx<Host>) -> Option<El> {
             .border(1.0, c.edge2)
             .shadow(10.0, 15.0, rune::Color::BLACK.alpha(0.3))
             .child(body);
-    Some(col().key("quote-holder").absolute(x, 0.0).w(w).h(bottom).justify_end().items_center().child(bar))
+    // The holder ends 6 pt above the selection, and the bar sits at its bottom, so the bar does
+    // not need to know its own height.
+    let (above, below) = (ay - 6.0, ay + ah + 6.0);
+    let holder = if above >= room {
+        col().absolute(x, 0.0).h(above).justify_end()
+    } else {
+        col().absolute(x, if below + room <= win_h { below.max(8.0) } else { 8.0 })
+    };
+    Some(holder.key("quote-holder").w(w).items_center().child(bar))
 }
 
 fn offer() -> El {
@@ -277,8 +286,6 @@ fn reply_card(s: &Host, quote: &str) -> El {
         rune::text_input(edit, UI13)
             .key(FIELD_KEY)
             .label("Reply to the quote")
-            .grow(1.0)
-            .min_w(0.0)
             .py(tokens::rem(0.25))
             .color(c.txt)
             .placeholder("Reply to the pilot", c.faint)
@@ -303,7 +310,7 @@ fn reply_card(s: &Host, quote: &str) -> El {
         .w_full()
         .gap(tokens::rem(0.375))
         .items_end()
-        .children(field.map(|f| f.max_h(128.0)))
+        .children(field.map(|f| marionette_ui::field_box("quote-card-reply-box", REPLY_MAX_H, f).grow(1.0).min_w(0.0)))
         .child(add);
     col()
         .key("quote-card")
@@ -322,7 +329,38 @@ fn reply_card(s: &Host, quote: &str) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::source_of;
+    use super::*;
+
+    /// A long reply stays in its box, and the box shows the line that the user types.
+    #[test]
+    fn a_long_reply_stays_in_the_card() {
+        let mut h = Host::new();
+        h.shell.active = Some("a".into());
+        h.fields.insert(FIELD.to_owned(), rune::TextEdit::new("one\n"));
+        let anchor = Cell::new(Some([300.0, 500.0, 100.0, 20.0]));
+        h.quote_card.card = Some(Card { session: "a".into(), source: "m".into(), quote: "the quote".into(), step: Step::Reply, marks: vec![], anchor });
+        let root = |s: &Host, cx: &mut Cx<Host>| col().w_full().h_full().children(view(s, cx));
+        let mut rt = rune::Runtime::new(h, root, (800.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.1);
+        rt.update(|_, tx| tx.focus(FIELD_KEY, false));
+        rt.frame(0.2);
+        for i in 0..12 {
+            rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { shift: true, ..Default::default() } });
+            rt.frame(0.3 + f64::from(i) * 0.1);
+        }
+        (2..8).for_each(|t| _ = rt.frame(f64::from(t)));
+        let rect = |key: &str| rt.presented(key).expect(key).0;
+        let (bar, area, field) = (rect("quote-bar"), rect("quote-card-reply-box"), rect(FIELD_KEY));
+        let end = |r: [f32; 4]| r[1] + r[3];
+        assert!(field[3] > area[3] && end(area) < end(bar), "{field:?} {area:?} {bar:?}");
+        assert!(end(field) - end(area) < 4.0, "the last line is out of sight: {field:?} {area:?}");
+        // A selection near the top of the window leaves no room over it.
+        rt.update(|h, _| h.quote_card.card.as_ref().expect("card").anchor.set(Some([300.0, 60.0, 100.0, 20.0])));
+        rt.frame(9.0);
+        let (bar, _) = rt.presented("quote-bar").expect("bar");
+        assert_eq!(bar[1], 86.0, "not under the selection: {bar:?}");
+        assert!(bar[3] < REPLY_MAX_H + 80.0, "`room` is too small: {bar:?}");
+    }
 
     #[test]
     fn a_source_is_one_message_body() {

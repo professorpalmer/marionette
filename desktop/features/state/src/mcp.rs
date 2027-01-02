@@ -535,18 +535,17 @@ fn input<S: ShellHost>(s: &S, key: &'static str, hint: &'static str, mono: bool,
             s.field_mut(key)
         })
         .px(rem(0.5) + 1.0)
-        .radius(rem(0.25))
-        .fill(c.bg)
-        .border(1.0, c.edge)
-        .focus_border(c.accent2)
         .no_focus_ring();
+    let frame = |e: El| e.radius(rem(0.25)).fill(c.bg).border(1.0, c.edge);
     if lines > 1 {
+        let height = lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0);
         i = i
             .py(rem(0.25) + 1.0)
-            .h(lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0))
+            .min_h(height)
             .on_input_key(move |s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(key), ev));
+        i = frame(marionette_ui::field_box(format!("{key}-box"), height, i)).focus_within_ring(1.0, -1.0, c.accent2);
     } else {
-        i = i.single_line().py((rem(1.5) - 16.5) / 2.0).on_submit(|_s: &mut S, _tx: &mut Tx| {});
+        i = frame(i).focus_border(c.accent2).single_line().py((rem(1.5) - 16.5) / 2.0).on_submit(|_s: &mut S, _tx: &mut Tx| {});
     }
     if key == URL {
         // React clears the stdio fields once a URL is typed.

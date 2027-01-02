@@ -378,6 +378,7 @@ fn body_input<S: ShellHost>(s: &S) -> El {
     let c = colors();
     let edit = s.field(SKILL_BODY).cloned().unwrap_or_default();
     let line = 11.0 * 1.5;
+    let height = 3.0 * line + 2.0 * rem(0.25);
     let field = rune::text_input(&edit, kit::mono(11.0, 400.0).lh(line))
         .key("advanced.skill_body-input")
         .label("Skill steps")
@@ -386,16 +387,16 @@ fn body_input<S: ShellHost>(s: &S) -> El {
         .caret(c.txt, c.accent.alpha(0.3))
         .on_edit(|s: &mut S| s.field_mut(SKILL_BODY))
         .on_input_key(|s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(SKILL_BODY), ev))
-        .w_full()
-        .h(3.0 * line + 2.0 * rem(0.25) + 2.0)
+        .min_h(height)
         .px(rem(0.5))
         .py(rem(0.25))
+        .no_focus_ring();
+    let field = marionette_ui::field_box("advanced.skill_body-box", height + 2.0, field)
         .radius(rem(0.25))
         .fill(c.panel2)
         .border(1.0, c.edge)
-        .focus_border(c.accent)
-        .border_layout()
-        .no_focus_ring();
+        .focus_within_ring(1.0, -1.0, c.accent)
+        .border_layout();
     // A `textarea` is inline-block: the line box under it keeps the descent of the body strut
     // (24 px at 2x under the field at 1280 px, against 15 px without it).
     col().key("advanced.skill_body").w_full().child(field).pb(0.37 * body_size())

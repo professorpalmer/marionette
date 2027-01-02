@@ -798,16 +798,12 @@ fn commit_box<S: ShellHost>(s: &S, m: &Model) -> El {
     let focused = sh.local(FOCUS).and_then(Value::as_bool).unwrap_or(false);
     let line = ui(11.0, 400.0);
     let pad = rem(0.375);
+    let height = MESSAGE_ROWS * 16.5 + 2.0 * pad;
     let input = rune::text_input(&edit, line)
         .key("git-message")
         .label("Commit message")
-        .w_full()
-        .h(MESSAGE_ROWS * 16.5 + 2.0 * pad + 2.0)
+        .min_h(height)
         .padding(pad)
-        .radius(radius())
-        .fill(c.bg)
-        .border(1.0, if focused { c.accent.alpha(0.5) } else { c.edge.alpha(0.4) })
-        .border_layout()
         .color(c.txt)
         .placeholder("Commit message... (no emojis)", c.muted)
         .caret(c.txt, c.accent.alpha(0.3))
@@ -820,6 +816,11 @@ fn commit_box<S: ShellHost>(s: &S, m: &Model) -> El {
             }
             s.act(Action::Local(FOCUS.into(), json!(on)));
         });
+    let input = marionette_ui::field_box("git-message-box", height + 2.0, input)
+        .radius(radius())
+        .fill(c.bg)
+        .border(1.0, if focused { c.accent.alpha(0.5) } else { c.edge.alpha(0.4) })
+        .border_layout();
     let status = if posting {
         "Committing...".to_owned()
     } else if committed {
