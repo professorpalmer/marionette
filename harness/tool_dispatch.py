@@ -424,7 +424,7 @@ def _rg_glob_args(glob: str) -> list:
     exclusion, a hidden name or one exact name asks for that place, so it stays
     (idea from Kilo Code through Hermes Agent, MIT).
     """
-    name = glob[3:] if glob.startswith("**/") else glob
+    name = re.sub(r"^(?:\*\*/)+", "", glob)
     if name.startswith(("!", ".")) or "/" in name or ":" in name or not re.search(r"[*?\[{]", name):
         return ["--glob", glob]
     return ["--type-add", "pilotglob:" + name, "--type", "pilotglob"]

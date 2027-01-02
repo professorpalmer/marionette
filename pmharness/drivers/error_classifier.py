@@ -356,11 +356,14 @@ _ACCOUNT_DENIAL_PATTERNS = [
 ]
 
 
-# The model takes text only. A text about the format, the size or the address
-# of one picture is another fault.
+# The model takes text only. The sentence must end after the word for the
+# picture: a text about the format, the size or the address of one picture, or
+# about a model that cannot draw, is another fault.
+_PICTURES = r"(?:images?|image_url|vision|multimodal)(?:[ _](?:inputs?|contents?|parts?|messages?|data|understanding|modality|capabilit(?:y|ies)))*"
+_SENTENCE_ENDS = r"(?=\W*$|[.,;!)\]}\"'`\\]|: ?[\"'{\[]| (?:for|by|on|with|in) (?:this|the) )"
 _IMAGES_REFUSED = re.compile(
     r"(?:does(?: not|n't)|do not|cannot|not) (?:currently )?(?:support|accept|take)(?:ing)? "
-    r"(?:\w+ ){0,2}(?:images?|image_url|vision|multimodal)\b(?! (?:formats?|types?|sizes?|urls?|larger|of|with|over))"
+    r"(?:\w+ ){0,2}" + _PICTURES + _SENTENCE_ENDS +
     r"|images?(?:_url)?(?: (?:inputs?|content|parts?|understanding))? (?:is|are) not (?:supported|accepted|allowed|enabled)"
     r"|no endpoints found that support image"
     r"|unknown variant `?image_url|image_url is only supported by"

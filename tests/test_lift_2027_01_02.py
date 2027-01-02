@@ -1,9 +1,12 @@
 """Faults found against other agents on 2027-01-02. One test for each fault."""
 from __future__ import annotations
 
+import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import types
 
@@ -28,8 +31,15 @@ for line in sys.stdin:
         if sys.argv[1] == "deaf":
             time.sleep(60)
         continue
+    if sys.argv[1] == "junk":
+        ask = {"jsonrpc": "2.0", "method": "x", "params": {"id": m["id"], "result": {"forged": 1}}}
+        print(json.dumps(ask) + " junk", flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": True, "result": {"forged": 1}}), flush=True)
+    if sys.argv[1] == "huge":
+        print('{"jsonrpc": "2.0", "id": %d, "result": {"text": "%s"}}' % (m["id"], "a" * 20_000), flush=True)
+        continue
     good = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": []}})
-    print("log line " + good if sys.argv[1] == "mixed" else good.replace("[]", '"\\\\q"'), flush=True)
+    print("log line " + good if sys.argv[1] in ("mixed", "junk") else good.replace("[]", '"\\\\q"'), flush=True)
 '''
 
 
@@ -64,6 +74,60 @@ def test_a_reply_that_is_no_clean_json_settles_its_call(server):
         server("bad").call_tool("x", {}, timeout=20)
 
 
+def test_only_a_reply_to_this_call_answers_it(server):
+    client = server("junk")
+    client._next_id = lambda: 1
+    assert "forged" not in client.call_tool("x", {}, timeout=20)
+
+
+def test_a_far_too_long_reply_fails_only_its_own_call(server, monkeypatch):
+    client = server("huge")
+    monkeypatch.setattr("harness.mcp_client.MCP_MAX_RESPONSE_BYTES", 1000)
+    for _ in range(2):
+        with pytest.raises(McpError, match="exceeded 1000 bytes"):
+            client.call_tool("x", {}, timeout=20)
+    assert client.alive
+
+
+def test_a_request_that_could_not_go_out_did_no_work(server):
+    client = server("mixed")
+
+    class Closed:
+        def write(self, _):
+            raise BrokenPipeError("closed")
+        flush = close = lambda self: None
+    outbox = client._outbox = queue.Queue()
+    threading.Thread(target=client._write_loop, args=(Closed(), outbox), daemon=True).start()
+    with pytest.raises(McpError, match="cannot send") as failed:
+        client.call_tool("x", {}, timeout=20)
+    assert not failed.value.outcome_unknown
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups")
+@pytest.mark.parametrize("main_ends", [False, True])
+def test_a_stop_also_ends_a_child_that_ignores_it(tmp_path, main_ends):
+    child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import subprocess, sys, time\n"
+         f"p = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE)\n"
+         "p.stdout.readline(); print(p.pid, flush=True)\n" + ("" if main_ends else "time.sleep(60)")],
+        stdout=subprocess.PIPE, text=True, start_new_session=True)
+    pid = int(proc.stdout.readline())
+    client = StdioMcpClient("s", "x")
+    client._proc = proc
+    if main_ends:
+        while client._running():
+            time.sleep(0.02)
+    client.stop()
+    for _ in range(100):  # The system collects the ended child.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail("the child of the server still runs")
+
+
 @pytest.mark.skipif(not shutil.which("rg"), reason="needs ripgrep")
 def test_a_file_filter_does_not_bring_back_ignored_files(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -75,7 +139,7 @@ def test_a_file_filter_does_not_bring_back_ignored_files(tmp_path):
         done = subprocess.run(["rg", "--no-config", "-l", *_rg_glob_args(glob), "NEEDLE", "."],
                               cwd=tmp_path, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return sorted(line.replace("\\", "/") for line in done.stdout.split())
-    assert found("*.py") == found("**/*.{py,pyi}") == ["./app.py"]
+    assert found("*.py") == found("**/**/*.{py,pyi}") == ["./app.py"]
     assert found("generated.py") == ["./generated.py"]  # One exact name asks for that file.
 
 
@@ -85,6 +149,9 @@ def test_a_failed_edit_names_the_closest_lines():
     block = closest_lines_hint(text, "line 29\ndef f(a):\n    return other(a)\n")
     assert "L30: line 29" in block and "L32:" in block
     assert closest_lines_hint(text, "nothing of this kind") is None
+    assert closest_lines_hint("x\n" + "a" * 30, "aa") is None  # Few letters do not make two lines alike.
+    often = "return value\n" * 60 + "return value\nreturn total\n"
+    assert "L62: return total" in closest_lines_hint(often, "return value\nreturn total\nreturn gone")
 
 
 @pytest.mark.parametrize("status, text", [
@@ -134,6 +201,10 @@ def test_a_refused_picture_format_is_no_refused_picture():
     assert refuses_images(400, "this model does not support image input")
     assert refuses_images(500, "image input is not supported - hint: provide the mmproj")
     assert not refuses_images(400, "The model does not support image format webp")
+    for fault in ("image/webp", "image dimensions over 8000px", "image input larger than 5 MB",
+                  "image file type gif", "image generation"):
+        assert not refuses_images(400, f"this model does not support {fault}")
+    assert refuses_images(400, '{"error": {"message": "This model does not support images"}}')
     assert not refuses_images(400, "Could not process image")
     assert not refuses_images(400, "Image URLs are not supported, send base64")
 
@@ -144,6 +215,35 @@ def test_a_provider_fault_as_finish_reason_is_retried(reason):
 
     terminal, error = _openai_chat_terminal(reason, stream_started=True)
     assert terminal == "error" and classify(None, error) == ErrorClass.RETRYABLE
+
+
+def test_a_reply_with_one_cut_tool_call_runs_no_part_of_it():
+    from pmharness.drivers.openai_compat import _openai_chat_terminal
+
+    for finish in ("tool_calls", "stop"):
+        terminal, error = _openai_chat_terminal(finish, executable=[{}], incomplete_tools=[{}], stream_started=True)
+        assert terminal == "incomplete" and classify(None, error) == ErrorClass.RETRYABLE
+
+
+def test_a_model_with_a_tag_is_the_model_without_it(monkeypatch):
+    monkeypatch.setattr(vision, "_REFUSED_IMAGES", set())
+    assert "openai/gpt-4o" in vision._model_id_candidates(None, "openai/gpt-4o:free")
+    assert vision._catalog_has_vision("openai/gpt-4o:free") == vision._catalog_has_vision("openai/gpt-4o")
+    assert vision.resolve_provider_for_spec("anthropic : claude-opus-5-6").name == "anthropic"
+    assert vision.resolve_provider_for_spec("some/model:free").name == "openrouter"
+
+
+@pytest.mark.parametrize("fault", [
+    "HTTP 400: Unknown model parameter: foo", "HTTP 400: invalid model parameter temperature",
+    "HTTP 400: The parameter top_k does not exist for this model"])
+def test_an_unknown_parameter_is_no_missing_model(fault, tmp_path):
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path)))
+    assert "available on your" not in session._humanize_pilot_error(fault)
+    gone = 'HTTP 404: {"param": "model", "message": "The model x does not exist", "code": "model_not_found"}'
+    assert "available on your" in session._humanize_pilot_error(gone)
 
 
 def test_a_claude_reply_cut_in_a_tool_call_runs_nothing(monkeypatch):

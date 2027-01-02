@@ -344,12 +344,14 @@ def resolve_provider_for_spec(spec: str):
         from .providers import available_providers, get_provider
     except Exception:
         return None
-    raw = (spec or "").strip()
+    raw = ":".join(part.strip() for part in (spec or "").split(":", 1))
     if not raw:
         return None
     if ":" in raw:
-        pname, _model = raw.split(":", 1)
-        return get_provider(pname)
+        provider = get_provider(raw.split(":", 1)[0])
+        # An unknown prefix is part of a bare slug (e.g. OpenRouter ':free').
+        if provider is not None:
+            return provider
     candidates = [p for p in available_providers() if raw in p.pilot_models]
     for preferred in ("openai-codex",):
         for p in candidates:
@@ -389,14 +391,20 @@ def wire_api_mode(provider, model_id: str) -> str:
 
 def _model_id_candidates(provider, model_id: str) -> list:
     """Ids under which a metadata source can list *model_id*."""
+    from .providers import get_provider
+
     ids = [model_id]
     if ":" in model_id:
         ids.append(model_id.split(":", 1)[1])
-    ids.append(ids[-1].rsplit("/", 1)[-1])
+    # "openai/gpt-4o:free" is the model "openai/gpt-4o" with a tag.
+    bases = [one.rsplit(":", 1)[0] for one in ids if ":" in one]
+    ids += [base for base in bases if get_provider(base) is None]
+    ids += [one.rsplit("/", 1)[-1] for one in ids]
     if getattr(provider, "name", "") == "opencode-go":
         try:
             from .opencode_go import flash_model_keys
-            ids.extend(sorted(flash_model_keys(ids[-1])))
+            for one in list(ids):
+                ids.extend(sorted(flash_model_keys(one)))
         except Exception:
             pass
     seen: list = []
@@ -458,18 +466,7 @@ def _catalog_has_vision(model_id: str) -> Optional[bool]:
         from pmharness.registry import _entry
     except Exception:
         return None
-    candidates = [model_id]
-    if ":" in model_id:
-        bare = model_id.split(":", 1)[1]
-        candidates.append(bare)
-        candidates.append(bare.split("/")[-1])
-    if "/" in model_id:
-        candidates.append(model_id.split("/")[-1])
-    seen = set()
-    for candidate in candidates:
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
+    for candidate in _model_id_candidates(None, model_id):
         try:
             return bool(_entry(candidate).get("vision", False))
         except Exception:

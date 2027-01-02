@@ -208,8 +208,15 @@ def _openai_chat_terminal(
         return "content_filter", f"OpenAI chat finished with finish_reason={finish_raw}"
     if finish in _INCOMPLETE_CHAT_FINISH:
         return "incomplete", f"OpenAI chat finished with finish_reason={finish_raw}"
+    if executable and incomplete_tools and finish in _TOOL_CHAT_FINISH | _SUCCESS_CHAT_FINISH:
+        # A part of the calls must not run while the cut one gets lost.
+        return (
+            "incomplete",
+            f"OpenAI chat finished with finish_reason={finish_raw} "
+            "but one of the tool calls was truncated, please retry",
+        )
     if finish in _TOOL_CHAT_FINISH:
-        if incomplete_tools and not executable:
+        if incomplete_tools:
             return (
                 "incomplete",
                 f"OpenAI chat finished with finish_reason={finish_raw} "

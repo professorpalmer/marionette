@@ -272,3 +272,48 @@ def test_the_work_of_the_user_survives_a_replaced_turn(tmp_path):
 
     assert s.rewind_to_user_ordinal(0)["kept_files"] == ["later.txt", "mine.txt"]
     assert not (repo / "a.txt").exists() and not (repo / "b.txt").exists()
+
+
+def test_a_start_too_slow_to_record_loses_no_work_of_the_user(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 1)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    store = s._checkpoints
+    with monkeypatch.context() as slow:
+        slow.setattr(store, "_write_worktree_tree", _too_slow)
+        agent_starts(s)
+    monkeypatch.setattr("harness.checkpoints._TOO_SLOW_UNTIL", {})
+    agent_stops(s)
+    assert s.rewind_to_user_ordinal(0)["kept_files"] == ["mine.txt"]
+
+
+def _too_slow():
+    raise subprocess.TimeoutExpired("git", 1)
+
+
+def test_cancel_brings_back_a_restore_that_stopped_in_the_middle(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 1)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    real = subprocess.run
+
+    def run(argv, *a, **k):
+        if "checkout" in argv:
+            return subprocess.CompletedProcess(argv, 1, b"", b"disk full")
+        return real(argv, *a, **k)
+    with monkeypatch.context() as broken:
+        broken.setattr(subprocess, "run", run)
+        res = s.rewind_to_user_ordinal(0)
+    assert not res["workspace_restored"] and "Cancel brings them back" in res["notice"]
+    assert not (repo / "a.txt").exists()
+    (repo / "mine.txt").write_text("user, after the rewind\n")
+    assert s.restore_rewind_stash()["workspace_restored"]
+    assert (repo / "a.txt").read_text() == "agent\n"
+    assert (repo / "mine.txt").read_text() == "user, after the rewind\n"

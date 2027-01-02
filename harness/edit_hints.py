@@ -10,6 +10,7 @@ unique ``old_str``. These helpers only describe *why* the exact match failed.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 from typing import Optional
 
@@ -148,10 +149,11 @@ _CLOSE_LINES = 12
 _CLOSE_LINE_CHARS = 160
 _CLOSE_SCAN_LINES = 20_000
 _CLOSE_FLOOR = 0.6
+_CLOSE_VOTES = 200_000
 
 
-def _pairs(text: str) -> set:
-    return {text[i:i + 2] for i in range(len(text) - 1)}
+def _pairs(text: str) -> Counter:
+    return Counter(text[i:i + 2] for i in range(len(text) - 1))
 
 
 def closest_lines_hint(content: str, old_str: str) -> Optional[str]:
@@ -174,17 +176,23 @@ def closest_lines_hint(content: str, old_str: str) -> Optional[str]:
         if line in wanted:
             places.setdefault(line, []).append(n)
     votes: dict = {}
-    for i in solid:
-        for n in places.get(want[i], ())[:50]:
+    left = _CLOSE_VOTES
+    # A rare line says more about the place, so it votes first.
+    for i in sorted(solid, key=lambda i: len(places.get(want[i], ()))):
+        for n in places.get(want[i], ())[:left]:
             votes[n - i] = votes.get(n - i, 0) + 1
+            left -= 1
     start = max(votes, key=lambda at: (votes[at], -at)) if votes else 0
     if not votes or votes[start] * 2 < len(solid):
         key = max(solid, key=lambda i: len(want[i]))
         target = _pairs(want[key])
+        size = len(want[key]) - 1
         best, line_no = 0.0, 0
         for n, line in enumerate(have):
-            pairs = _pairs(line)
-            score = 2 * len(target & pairs) / ((len(target) + len(pairs)) or 1)
+            total = (size + max(len(line) - 1, 0)) or 1
+            if 2 * min(size, len(line) - 1) <= best * total:
+                continue  # The length alone says that it is not closer.
+            score = 2 * sum((target & _pairs(line)).values()) / total
             if score > best:
                 best, line_no = score, n
         if best < _CLOSE_FLOOR:

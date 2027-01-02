@@ -30,6 +30,7 @@ import re
 import signal
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -242,6 +243,21 @@ _HEAD_BODY = re.compile(r'\s*\{\s*(?:' + _VERSION + r',\s*)?"(?:result|error)"')
 _TAIL_ID = re.compile(r',\s*(?:' + _VERSION + r',\s*)?"id"\s*:\s*(\d+)\s*(?:,\s*' + _VERSION + r')?\}\s*$')
 
 
+class _NotSentError(McpError):
+    """The request did not reach the server, so the tool did no work."""
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """Send *sig* to a process group of ours. False when no member is left."""
+    if type(pgid) is not int or pgid <= 1:
+        return False  # 0 and 1 are not ours: a kill there hits other programs.
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except OSError:  # Also EPERM: macOS gives it for a group of ended processes.
+        return False
+
+
 def _oversized_reply_id(head: str, tail: str) -> Optional[int]:
     """The id of the call that a cut JSON-RPC reply answers, or None."""
     match = _HEAD_ID.match(head)
@@ -251,9 +267,9 @@ def _oversized_reply_id(head: str, tail: str) -> Optional[int]:
 
 
 def _reply_after_noise(line: str) -> Optional[dict]:
-    """The JSON-RPC reply that stands after log text on the same line, or None."""
+    """The JSON-RPC reply that stands beside log text on the same line, or None."""
     decoder = json.JSONDecoder()
-    start = line.find("{", 1)
+    start = line.find("{")
     for _ in range(20):
         if start < 0:
             return None
@@ -261,7 +277,8 @@ def _reply_after_noise(line: str) -> Optional[dict]:
             msg, end = decoder.raw_decode(line, start)
         except ValueError:
             msg, end = None, start + 1
-        if isinstance(msg, dict) and "id" in msg and ("result" in msg or "error" in msg):
+        # The version mark tells a reply from an object inside a broken message.
+        if isinstance(msg, dict) and msg.get("jsonrpc") and "id" in msg and ("result" in msg or "error" in msg):
             return msg
         start = line.find("{", end)
     return None
@@ -380,8 +397,10 @@ class StdioMcpClient:
 
     def stop(self) -> None:
         self._outbox.put(None)  # The writer closes stdin and ends.
-        if self._proc and self._proc.poll() is None:
-            if _is_windows():
+        if self._proc is not None:
+            if not _is_windows():
+                self._stop_group(self._proc)
+            elif self._proc.poll() is None:
                 # terminate() only hits the top-level shim; npx-spawned node
                 # children detach and linger. taskkill /T fells the whole tree.
                 try:
@@ -399,28 +418,6 @@ class StdioMcpClient:
                         self._proc.kill()
                     except Exception:
                         pass
-            else:
-                # Kill the whole session started with start_new_session=True.
-                try:
-                    pgid = os.getpgid(self._proc.pid)
-                    os.killpg(pgid, signal.SIGTERM)
-                    try:
-                        self._proc.wait(timeout=3)
-                    except Exception:
-                        os.killpg(pgid, signal.SIGKILL)
-                        try:
-                            self._proc.wait(timeout=2)
-                        except Exception:
-                            pass
-                except Exception:
-                    try:
-                        self._proc.terminate()
-                        self._proc.wait(timeout=3)
-                    except Exception:
-                        try:
-                            self._proc.kill()
-                        except Exception:
-                            pass
         self._proc = None
         pgid, self._supervised_pgid = getattr(self, "_supervised_pgid", None), None
         if pgid is not None:
@@ -448,16 +445,49 @@ class StdioMcpClient:
     @property
     def alive(self) -> bool:
         # With no reader, no call gets an answer: the manager must restart it.
-        return bool(self._proc and self._proc.poll() is None and self._reader_error is None)
+        return self._running() and self._reader_error is None
 
     # ---- JSON-RPC -----------------------------------------------------------
     def _next_id(self) -> int:
         self._id += 1
         return self._id
 
+    def _running(self) -> bool:
+        """True while the main process of the server runs.
+
+        When it ended, the rest of its group ends here too. The number of the
+        group is safe to use now: it belongs to a process that this call collected.
+        """
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return False
+        if proc.poll() is None:
+            return True
+        if not _is_windows():
+            _signal_group(proc.pid, signal.SIGKILL)
+        return False
+
+    @staticmethod
+    def _stop_group(proc: subprocess.Popen) -> None:
+        """End each process that the server started (start_new_session made the group)."""
+        if proc.returncode is not None:
+            return  # _running() ended the group.
+        deadline = time.monotonic() + 3
+        alive = _signal_group(proc.pid, signal.SIGTERM)
+        while alive and time.monotonic() < deadline:
+            proc.poll()
+            alive = _signal_group(proc.pid, 0)
+            time.sleep(0.02)
+        if alive:
+            _signal_group(proc.pid, signal.SIGKILL)
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
     def _send(self, payload: dict, rid: Optional[int] = None) -> None:
         """Give one message to the writer. A failed write fails the call ``rid``."""
-        if not self._proc or self._proc.poll() is not None:
+        if not self._running():
             raise McpError(f"MCP server '{self.name}' is not running")
         self._outbox.put((json.dumps(payload) + "\n", rid))
 
@@ -474,13 +504,15 @@ class StdioMcpClient:
                 stdin.flush()
             except (OSError, ValueError) as e:  # The server closed its stdin.
                 if rid is not None:
-                    self._answer(rid, McpError(f"MCP server '{self.name}': cannot send the request: {e}"))
+                    self._answer(rid, _NotSentError(f"MCP server '{self.name}': cannot send the request: {e}"))
         try:
             stdin.close()
         except (OSError, ValueError):
             pass
 
     def _answer(self, rid: Any, answer: "Union[dict, BaseException]") -> None:
+        if isinstance(rid, bool):
+            return  # No JSON-RPC id, and Python reads True as 1.
         with self._lock:
             waiter = self._pending.get(rid)
         if waiter is not None:
@@ -510,12 +542,22 @@ class StdioMcpClient:
             f"{MCP_MAX_RESPONSE_BYTES} bytes. Ask for less output."
         )
         head, tail, size = line[:_ID_WINDOW], line[-_ID_WINDOW:], len(line)
+        answered = False
         while not tail.endswith("\n"):
             chunk = self._proc.stdout.readline(1 << 20)
             size += len(chunk)
-            if not chunk or size > MCP_MAX_RESPONSE_BYTES * 8:
-                raise too_large
             tail = (tail + chunk)[-_ID_WINDOW:]
+            if not answered and (not chunk or size > MCP_MAX_RESPONSE_BYTES * 8):
+                # Much too long: the call ends now, and the rest of the line is dropped.
+                early = _oversized_reply_id(head, "")
+                if early is None:
+                    raise too_large
+                self._answer(early, too_large)
+                answered = True
+            if not chunk:
+                break
+        if answered:
+            return "\n"
         rid = _oversized_reply_id(head, tail)
         if rid is None:
             raise too_large
@@ -656,6 +698,8 @@ class StdioMcpClient:
             self._cancel_request(rid, method, STOPPED)
         if isinstance(msg, BaseException):
             # One reader error goes to each waiter, so each call gets its own copy.
+            if isinstance(msg, _NotSentError):
+                raise McpError(str(msg))
             raise reply_lost(method, type(msg)(str(msg)) if isinstance(msg, McpError) else McpError(str(msg)))
         if msg.get("error") is not None:
             raise remote_error(method, msg["error"])

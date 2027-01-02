@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from .diag import note
 from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, local_filters_off
 
 logger = logging.getLogger("pmharness.checkpoints")
@@ -43,6 +44,12 @@ def _turn_key(checkpoint: dict[str, Any]) -> Optional[tuple[str, int]]:
     if isinstance(ordinal, bool) or not isinstance(ordinal, int):
         return None
     return str(checkpoint.get("session_id") or ""), ordinal
+
+
+def _open_record(checkpoints: list[dict[str, Any]], session_id: str) -> Optional[dict[str, Any]]:
+    """The checkpoint whose ``tree_after`` waits for the next start of the agent."""
+    return next((cp for cp in checkpoints
+                 if cp.get("tree_after") and (_turn_key(cp) or ("",))[0] == session_id), None)
 
 
 def _pruned(checkpoints: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -427,7 +434,8 @@ class CheckpointStore:
         """The first checkpoint of the newest turn of this session that has one."""
         sid = self._resolve_session_id(session_id) or ""
         keys = [key for cp in checkpoints if (key := _turn_key(cp)) is not None and key[0] == sid]
-        return next((cp for cp in checkpoints if keys and _turn_key(cp) == keys[-1]), None)
+        newest = max(keys, default=None)
+        return next((cp for cp in checkpoints if newest and _turn_key(cp) == newest), None)
 
     def note_agent_work(self, working: bool, session_id: Optional[str] = None) -> None:
         """Record the files on disk when the agent stops its work and when it starts again.
@@ -435,11 +443,16 @@ class CheckpointStore:
         What changes between the two is the work of the user, and "Edit
         message" keeps it. The pairs of trees belong to the turn before them.
         Without a checkpoint of a turn there is nothing to keep files from.
+
+        When the start was too slow to record, the next record closes the pair.
+        It then also has the work of the agent: a kept file is better than a
+        lost one, and the notice names it.
         """
         if not self._enabled or time.monotonic() < _TOO_SLOW_UNTIL.get(self.repo, 0.0):
             return
-        turn = self._latest_turn(self._list_raw_checkpoints(), session_id)
-        if turn is None or (working and not turn.get("tree_after")):
+        sid = self._resolve_session_id(session_id) or ""
+        checkpoints = self._list_raw_checkpoints()
+        if self._latest_turn(checkpoints, session_id) is None or (working and not _open_record(checkpoints, sid)):
             return
         try:
             tree = self._write_worktree_tree()
@@ -451,12 +464,13 @@ class CheckpointStore:
             turn = self._latest_turn(checkpoints, session_id)
             if turn is None:
                 return
+            record = _open_record(checkpoints, sid)
+            if record is not None:
+                before = record.pop("tree_after")
+                if before != tree:
+                    record.setdefault("user_work", []).append([before, tree])
             if not working:
                 turn["tree_after"] = tree
-            else:
-                before = turn.pop("tree_after", None)
-                if before and before != tree:
-                    turn.setdefault("user_work", []).append([before, tree])
             self._write_checkpoints(checkpoints)
 
     def user_changed_files(self, user_ordinal: int, session_id: Optional[str] = None) -> set[str]:
@@ -469,6 +483,19 @@ class CheckpointStore:
                 continue
             pairs += checkpoint.get("user_work") or []
         return {name for old, new in pairs for name in self._changed_names(old, new)}
+
+    def files_now(self) -> Optional[str]:
+        """The files on disk as one git tree for ``changed_since``, or None."""
+        try:
+            return self._write_worktree_tree() if self._enabled else None
+        except (OSError, subprocess.SubprocessError) as exc:
+            note("checkpoints.files_now", exc)
+            return None
+
+    def changed_since(self, tree: str) -> set[str]:
+        """Files that changed on disk since ``files_now`` gave *tree*."""
+        now = self.files_now()
+        return set(self._changed_names(tree, now)) if now else set()
 
     def _changed_names(self, old: str, new: str) -> list[str]:
         return self._git_names("diff-tree", "-r", "-z", "--name-only", "--no-renames", "--relative", old, new)
@@ -600,6 +627,7 @@ class CheckpointStore:
         if not auto_snapshot_id:
             return {"ok": False, "error": "Failed to create auto-snapshot before restore"}
 
+        disk_changed = False
         try:
             # 2. Get list of files in checkpoint and in current state
             checkpoint_files = set(self._ls_files(checkpoint_id))
@@ -627,6 +655,7 @@ class CheckpointStore:
                     if os.path.isfile(abs_path) or os.path.islink(abs_path):
                         try:
                             os.unlink(abs_path)
+                            disk_changed = True
                             self._remove_empty_dirs(abs_path)
                         except Exception:
                             pass
@@ -637,6 +666,7 @@ class CheckpointStore:
             env = {**os.environ, **self._filters_off(checkpoint_id)}
             to_write = checkpoint_files - keep
             if to_write:
+                disk_changed = True  # git can write a part of the files before it fails.
                 # The names go on stdin: a long list does not fit a Windows command line.
                 names = b"\0".join(os.fsencode(name) for name in sorted(to_write)) + b"\0" if keep else None
                 checkout_res = subprocess.run(
@@ -654,6 +684,7 @@ class CheckpointStore:
                         "ok": False,
                         "error": f"Git checkout failed during restore: {checkout_res.stderr.decode('utf-8', 'replace').strip()}",
                         "auto_snapshot_id": auto_snapshot_id,
+                        "disk_changed": True,
                     }
 
             # 5. Reset the index so that restored modifications are unstaged relative to HEAD
@@ -679,6 +710,7 @@ class CheckpointStore:
                 "ok": False,
                 "error": f"Restore failed with error: {e}",
                 "auto_snapshot_id": auto_snapshot_id,
+                "disk_changed": disk_changed,
             }
 
     def diff(
