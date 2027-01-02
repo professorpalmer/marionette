@@ -1002,6 +1002,23 @@ class ToolDispatchMixin:
         encoding = "utf-16" if head.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
         return open_regular_file(target_path, "r", encoding=encoding, errors="replace")
 
+    def _read_ceiling(self, path: str) -> int:
+        """Most characters of file text in one read.
+
+        A result over the limit of the context budget keeps only a short preview.
+        A cut here keeps the full amount and names the line to go on with.
+        """
+        budget = getattr(self, "context_budget_config", None)
+        if budget is None:
+            return _READ_FILE_BYTE_CEILING
+        # Room for the header, the anchor and the notes around the text.
+        room = 800 + len(path)
+        # A result under the offload floor always stays whole.
+        from .offload_policy import min_offload_chars
+
+        limit = max(budget.resolve_threshold("read_file"), min_offload_chars())
+        return int(min(_READ_FILE_BYTE_CEILING, max(limit - room, limit / 2, 1000)))
+
     def _do_read_file(self, act: PilotAction) -> tuple[bool, str, str]:
         if is_internal_uri(act.path):
             try:
@@ -1057,14 +1074,14 @@ class ToolDispatchMixin:
             if start_line_raw is not None:
                 try:
                     start_line = int(start_line_raw)
-                except ValueError:
+                except (TypeError, ValueError):
                     pass
             
             limit = None
             if limit_raw is not None:
                 try:
                     limit = int(limit_raw)
-                except ValueError:
+                except (TypeError, ValueError):
                     pass
             if limit is not None and limit < 1:
                 limit = None  # No line count: read to the end of the file.
@@ -1075,8 +1092,9 @@ class ToolDispatchMixin:
                 keep_to = keep_from + limit if limit is not None else None
             else:
                 keep_from, keep_to = 0, _READ_FILE_DEFAULT_WINDOW_LINES
+            ceiling = self._read_ceiling(act.path)
             with self._open_text(target_path) as stream:
-                window = _read_line_window(stream, keep_from, keep_to, _READ_FILE_BYTE_CEILING)
+                window = _read_line_window(stream, keep_from, keep_to, ceiling)
             total_lines = window.total_lines
 
             oversized = (
@@ -1088,13 +1106,18 @@ class ToolDispatchMixin:
             text = window.text
             notes = ""
             whole_lines = True
-            if len(text) > _READ_FILE_BYTE_CEILING:
+            if len(text) > ceiling:
                 # Cut after a whole line, so the line numbers say what is here.
-                end = text.rfind("\n", 0, _READ_FILE_BYTE_CEILING) + 1
+                end = text.rfind("\n", 0, ceiling) + 1
                 whole_lines = end > 0
                 e_idx = s_idx + (text.count("\n", 0, end) if whole_lines else 1)
-                text = text[:end or _READ_FILE_BYTE_CEILING]
-                notes = "\n\n... (file truncated to 200KB) ..."
+                text = text[:end or ceiling]
+                notes = (
+                    "\n\n... (file truncated to 200KB) ..." if ceiling == _READ_FILE_BYTE_CEILING
+                    else f"\n\n... (one read gives at most {ceiling:,} characters) ..."
+                )
+                if not whole_lines:
+                    notes += f"\n[line {s_idx + 1} is longer than one read; run_command can show the rest of it]"
             if not ranged and (oversized or notes):
                 notes += (
                     f"\n\n[file is large ({total_lines} lines); "

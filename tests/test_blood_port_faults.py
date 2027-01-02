@@ -189,6 +189,9 @@ def test_startup_also_finds_a_deleted_session_that_only_the_journal_has(tmp_path
 def test_a_read_that_is_cut_names_the_lines_that_it_gives(session, monkeypatch, anchors):
     from harness.hash_edit import compute_range_hash
 
+    from harness.context_budget import BudgetConfig
+
+    session.context_budget_config = BudgetConfig(tool_overrides={"read_file": float("inf")})
     monkeypatch.setenv("HARNESS_HASH_EDIT", anchors)
     lines = [f"{i} " + "x" * 90 for i in range(1, 5001)]
     with open(os.path.join(session.config.repo, "wide.txt"), "w", encoding="utf-8") as f:

@@ -748,10 +748,12 @@ fn pins<S: ShellHost>(s: &S, mut host: El) -> El {
     host
 }
 
-/// Keeps the headers of the last pins reply.
+/// Keeps the headers of the last pins reply. A reply counts one time: each header has the time of
+/// its reply, so a second look stored a new time, which woke the app for the next look, and so on.
 fn take_pins<S: ShellHost>(s: &mut S) {
     let Some(Ok(reply)) = s.shell().posted(data::PINS) else { return };
     let found = data::pin_headers(reply, s.shell().now);
+    s.act(Action::ForgetPost(data::PINS.into()));
     if found.is_empty() {
         return;
     }

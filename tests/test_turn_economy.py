@@ -8,7 +8,7 @@ from harness.compaction_advisor import (
     _HOT_NOW_RATIO,
     assess_layer_pressure,
 )
-from harness.context_budget import BudgetConfig, PERSISTED_OUTPUT_TAG, enforce_turn_budget
+from harness.context_budget import BudgetConfig, PERSISTED_OUTPUT_TAG, build_persisted_message, enforce_turn_budget
 from harness.turn_economy import TurnEconomy
 
 # Content above the shared offload floor (same margin as test_context_budget).
@@ -46,8 +46,14 @@ def test_enforce_tool_batch_matches_enforce_turn_budget():
         assert out_direct is messages_b
         assert PERSISTED_OUTPUT_TAG in messages_a[1]["content"]
         assert PERSISTED_OUTPUT_TAG in messages_b[1]["content"]
+        # The reason is the limit of the whole step, not the size of this result.
+        assert "together passed 3,000 characters" in messages_a[1]["content"]
         assert messages_a[0]["content"] == messages_b[0]["content"] == "small content"
 
+
+
+def test_a_size_just_under_one_megabyte_reads_as_one():
+    assert "1.0 MB" in build_persisted_message("", True, 1_048_575, "/x")
 
 
 def test_advise_compaction_with_snapshot_matches_assess():
