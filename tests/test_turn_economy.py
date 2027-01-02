@@ -46,6 +46,8 @@ def test_enforce_tool_batch_matches_enforce_turn_budget():
         assert out_direct is messages_b
         assert PERSISTED_OUTPUT_TAG in messages_a[1]["content"]
         assert PERSISTED_OUTPUT_TAG in messages_b[1]["content"]
+        # The reason is the limit of the whole step, not the size of this result.
+        assert "together passed 3,000 characters" in messages_a[1]["content"]
         assert messages_a[0]["content"] == messages_b[0]["content"] == "small content"
 
 

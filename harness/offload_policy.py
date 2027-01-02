@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 
-from harness.tool_output_savings import estimate_tokens, tokens_avoided
+from harness.tool_output_savings import CHARS_PER_TOKEN, estimate_tokens, tokens_avoided
 
 # Keep coherent with harness.context_budget._default_max_result() / 4.
 MIN_TOOL_RESULT_TOKENS = 2000
@@ -43,6 +43,11 @@ def _env_float(name: str, default: float) -> float:
 def _min_tokens() -> int:
     value = _env_int("HARNESS_OFFLOAD_MIN_TOKENS", MIN_TOOL_RESULT_TOKENS)
     return max(0, value)
+
+
+def min_offload_chars() -> int:
+    """A result with fewer characters is never offloaded."""
+    return _min_tokens() * CHARS_PER_TOKEN
 
 
 def _margin() -> float:

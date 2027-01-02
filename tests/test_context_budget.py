@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import pytest
 from dataclasses import dataclass
@@ -114,9 +115,35 @@ def test_read_file_offset_limit(tmp_path):
     assert val == "[lines 8-10 of 10]\nLine 8\nLine 9\nLine 10"
 
 
+@pytest.mark.parametrize("window", [8_000, 200_000, 1_000_000])
+def test_a_long_read_keeps_its_full_amount_and_goes_on(tmp_path, window):
+    """A read over the limit gave 1,500 characters, and a document took many steps."""
+    session = ConversationalSession(DummyConfig(repo=str(tmp_path), max_context_tokens=window))
+    session.harness_session_id = "long-read"
+    text = "".join(f"{i:05d} " + "x" * (i % 90) + "\n" for i in range(1, 1900))
+    (tmp_path / "long.md").write_text(text, encoding="utf-8")
+    limit = session.context_budget_config.resolve_threshold("read_file")
+
+    got, start, steps = "", 1, 0
+    while start:
+        act = DummyAction(kind="read_file", path="long.md", start_line=start)
+        ok, _status, val = session._do_read_file(act)
+        session._append_action_result(act, f"a{start}", f"(read_file long.md returned)\n{val}", False, ok=ok)
+        seen = session._history[-1]["content"]
+        assert PERSISTED_OUTPUT_TAG not in seen
+        steps += 1
+        more = re.search(r"next start_line=(\d+)", seen)
+        lines = re.findall(r"^\d{5} x*$", seen, re.MULTILINE)
+        got += "".join(line + "\n" for line in lines)
+        start = int(more.group(1)) if more else 0
+    assert got == text
+    assert steps <= len(text) // (max(limit, 8_000) - 1_200) + 1
+
+
 def test_read_file_large_file_guard(tmp_path):
     conf = DummyConfig(repo=str(tmp_path))
     session = ConversationalSession(conf)
+    session.context_budget_config = BudgetConfig(tool_overrides={"read_file": float("inf")})
 
     # Create large file: 2100 lines (exceeds 2000 lines guard)
     large_lines = [f"This is line {i}" for i in range(1, 2101)]

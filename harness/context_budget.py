@@ -377,8 +377,12 @@ def build_persisted_message(
     file_path: str,
     spill_uri: Optional[str] = None,
     head_tail: Optional[bool] = None,
+    shared_limit: int = 0,
 ) -> str:
     """Build the <persisted-output> replacement block.
+
+    shared_limit: the limit of all results of one step, when that limit and not
+    the size of this result is the reason.
 
     head_tail: the preview shape that generate_preview used. When None the
     shape is guessed from the elision marker, which content can also hold.
@@ -397,7 +401,13 @@ def build_persisted_message(
     label = "head and tail" if head_tail else f"first {len(preview)} chars"
 
     msg = f"{PERSISTED_OUTPUT_TAG}\n"
-    msg += f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
+    if shared_limit:
+        msg += (
+            f"The results of this step together passed {shared_limit:,} characters, so this one "
+            f"({original_size:,} characters, {size_str}) was cut. Read less in one step.\n"
+        )
+    else:
+        msg += f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
     msg += f"Full output saved to: {file_path}\n"
     if spill_uri:
         msg += f"Also addressable as: {spill_uri} (read_file works on this URI; search_state finds it)\n"
@@ -489,6 +499,7 @@ def maybe_persist_result(
     spill_session_id: Optional[str] = None,
     tool_name: Optional[str] = None,
     has_read_tool: bool = True,
+    shared_limit: int = 0,
 ) -> str:
     """Layer 2: persist oversized result, return preview + path. Falls back to inline truncation if write fails.
 
@@ -547,7 +558,7 @@ def maybe_persist_result(
     shown_head_tail = bool(head_tail and has_more)
     estimated_result = build_persisted_message(
         preview, has_more, original_len, estimated_path, spill_uri=estimated_uri,
-        head_tail=shown_head_tail,
+        head_tail=shown_head_tail, shared_limit=shared_limit,
     )
     try:
         from harness.offload_policy import should_offload
@@ -577,7 +588,7 @@ def maybe_persist_result(
                 if not registered:
                     uri = None
         result = build_persisted_message(preview, has_more, original_len, file_path, spill_uri=uri,
-                                         head_tail=shown_head_tail)
+                                         head_tail=shown_head_tail, shared_limit=shared_limit)
         _notify_compaction(on_compaction, original_len, len(result), "persist")
         return result
     except Exception as e:
@@ -658,6 +669,7 @@ def enforce_turn_budget(
             spill_session_id=savings_session_id,
             tool_name=msg.get("_spill_tool") or msg.get("tool_name"),
             has_read_tool=msg.get("_has_read_tool", True),
+            shared_limit=config.turn_budget_chars,
         )
         if replacement != content:
             total_size -= size

@@ -1278,8 +1278,8 @@ def build_tools_schema(
         "Read a file's contents. The path can be in the workspace or outside it; "
         "credential locations and Marionette state are refused. ~ expands to the home directory. "
         "A read of up to about 400 lines comes back whole on a large-context model. "
-        "A larger result comes back as a short preview with the rest saved to a spill "
-        "file, so read very large files in ranges with start_line and limit. "
+        "A longer read stops after a whole line and names the start_line to go on with. "
+        "All results of one step share one limit, about three such reads. "
         "Prefer search_codegraph/search_files to explore code structure. "
         "Prefer read_file over shell cd/type for supported paths."
     )
