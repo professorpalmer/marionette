@@ -311,6 +311,32 @@ mod tests {
         assert!(running_keys(&h.shell, &wants).is_empty());
     }
 
+    /// The shut tracker took the same header reply at each poll, and each take woke the app for the
+    /// next poll: one core was busy all the time.
+    #[test]
+    fn a_header_reply_wakes_the_app_one_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut h = Host::new();
+        h.shell.active = Some("s1".into());
+        let w = wakes.clone();
+        h.waker = Some(std::sync::Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let sel = json!({"source": "harness", "job_ref": {"job_id": "job_1", "state_id": "st1"}, "session_id": "s1", "repo": "/w"});
+        let reply = json!({"results": [{"selection": sel, "result": {"kind": "present", "row": {"revision": 1, "header": {"task_count": 2}}}}]});
+        h.shell.posts.insert(data::PINS.into(), Ok(reply));
+        let mut counts = Vec::new();
+        for now in [10.0, 11.0, 12.0, 90.0] {
+            h.shell.now = now;
+            mn_jobs::warm_pins(&mut h);
+            counts.push(wakes.load(Ordering::SeqCst));
+        }
+        assert!(counts[0] > 0 && counts.iter().all(|n| *n == counts[0]), "{counts:?}");
+        let kept = h.shell.local.values().find_map(|v| v.as_object()?.values().find(|h| h.get("header").is_some())).expect("the header");
+        assert_eq!(kept["at"], json!(10.0), "the header gets old");
+    }
+
     /// The timeline drew the swarm under its `local-` id, and the PM job took its place.
     #[test]
     fn a_swarm_with_a_local_id_gives_the_goal_of_its_job() {
