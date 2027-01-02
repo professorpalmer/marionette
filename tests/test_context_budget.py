@@ -108,7 +108,7 @@ def test_read_file_offset_limit(tmp_path):
     assert val == expected
 
     # Read with start_line only (no limit)
-    act3 = DummyAction(kind="read_file", path="test.txt", start_line=8)
+    act3 = DummyAction(kind="read_file", path="test.txt", start_line=8, limit=[1])
     ok, status, val = session._do_read_file(act3)
     assert ok is True
     assert status == "success"

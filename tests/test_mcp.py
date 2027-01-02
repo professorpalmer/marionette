@@ -33,6 +33,7 @@ def test_mixed_tools_list_payload_keeps_only_valid_rows():
             {"description": "no name key", "inputSchema": {"type": "object"}},
             {"name": "string_params", "inputSchema": {"type": "object", "parameters": "{}"}},
             {"name": "list_props", "inputSchema": {"type": "object", "properties": []}},
+            {"name": "text_props", "inputSchema": {"type": "object", "properties": "abc"}},
             {"name": "not_object", "inputSchema": {"type": "string"}},
             {"name": "schema_is_string", "inputSchema": "object"},
             "not-a-dict",

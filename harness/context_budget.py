@@ -391,7 +391,7 @@ def build_persisted_message(
     character boundaries the preview never splits a multibyte character.
     """
     size_kb = original_size / 1024
-    if size_kb >= 1024:
+    if round(size_kb, 1) >= 1024:
         size_str = f"{size_kb / 1024:.1f} MB"
     else:
         size_str = f"{size_kb:.1f} KB"

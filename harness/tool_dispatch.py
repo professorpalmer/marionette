@@ -1074,14 +1074,14 @@ class ToolDispatchMixin:
             if start_line_raw is not None:
                 try:
                     start_line = int(start_line_raw)
-                except ValueError:
+                except (TypeError, ValueError):
                     pass
             
             limit = None
             if limit_raw is not None:
                 try:
                     limit = int(limit_raw)
-                except ValueError:
+                except (TypeError, ValueError):
                     pass
             if limit is not None and limit < 1:
                 limit = None  # No line count: read to the end of the file.
