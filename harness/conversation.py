@@ -4235,6 +4235,7 @@ class ConversationalSession(
         names_model = "model" in low and (
             any(sig in low for sig in model_signals)
             or "unavailable" in low
+            or _re.search(r"\bmodel\b[^.]{0,80}\bnot available\b", low)
             or _QUOTED_MISSING_MODEL.search(low)
             or status == 404
         )

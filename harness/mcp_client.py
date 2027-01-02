@@ -23,6 +23,7 @@ by ``McpManager``:
 """
 
 import hashlib
+import itertools
 import json
 import os
 import queue
@@ -179,6 +180,14 @@ class McpError(RuntimeError):
     outcome_unknown = False
 
 
+def request_text(server: str, payload: dict) -> str:
+    """One message as JSON. A model can send NaN, which JSON does not have."""
+    try:
+        return json.dumps(payload, allow_nan=False)
+    except ValueError as exc:
+        raise McpError(f"MCP server '{server}': the arguments are not valid JSON ({exc})") from exc
+
+
 def reply_lost(method: object, exc: McpError) -> McpError:
     """Mark *exc* for a sent request. Only a tools/call can have done work."""
     if method == "tools/call":
@@ -266,21 +275,23 @@ def _oversized_reply_id(head: str, tail: str) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
+_MESSAGE_START = re.compile(r'\{\s*"(?:jsonrpc|id|method|result|error)"\s*:')
+
+
 def _reply_after_noise(line: str) -> Optional[dict]:
     """The JSON-RPC reply that stands beside log text on the same line, or None."""
     decoder = json.JSONDecoder()
-    start = line.find("{")
-    for _ in range(20):
-        if start < 0:
-            return None
+    end = 0
+    for start in itertools.islice(_MESSAGE_START.finditer(line), 20):
+        if start.start() < end:
+            continue  # Inside a message that was read.
         try:
-            msg, end = decoder.raw_decode(line, start)
+            msg, end = decoder.raw_decode(line, start.start())
         except ValueError:
-            msg, end = None, start + 1
+            continue
         # The version mark tells a reply from an object inside a broken message.
         if isinstance(msg, dict) and msg.get("jsonrpc") and "id" in msg and ("result" in msg or "error" in msg):
             return msg
-        start = line.find("{", end)
     return None
 
 
@@ -453,25 +464,21 @@ class StdioMcpClient:
         return self._id
 
     def _running(self) -> bool:
-        """True while the main process of the server runs.
-
-        When it ended, the rest of its group ends here too. The number of the
-        group is safe to use now: it belongs to a process that this call collected.
-        """
-        proc = self._proc
-        if proc is None or proc.returncode is not None:
-            return False
-        if proc.poll() is None:
-            return True
-        if not _is_windows():
-            _signal_group(proc.pid, signal.SIGKILL)
-        return False
+        return self._proc is not None and self._proc.poll() is None
 
     @staticmethod
     def _stop_group(proc: subprocess.Popen) -> None:
         """End each process that the server started (start_new_session made the group)."""
         if proc.returncode is not None:
-            return  # _running() ended the group.
+            # The main process ended and its number is free. A new process with
+            # that number is not ours. With none, the group has only our children.
+            try:
+                os.kill(proc.pid, 0)
+                return
+            except ProcessLookupError:
+                pass
+            except OSError:
+                return
         deadline = time.monotonic() + 3
         alive = _signal_group(proc.pid, signal.SIGTERM)
         while alive and time.monotonic() < deadline:
@@ -489,7 +496,7 @@ class StdioMcpClient:
         """Give one message to the writer. A failed write fails the call ``rid``."""
         if not self._running():
             raise McpError(f"MCP server '{self.name}' is not running")
-        self._outbox.put((json.dumps(payload) + "\n", rid))
+        self._outbox.put((request_text(self.name, payload) + "\n", rid))
 
     def _write_loop(self, stdin: Any, outbox: "queue.Queue[Optional[Tuple[str, Optional[int]]]]") -> None:
         while True:

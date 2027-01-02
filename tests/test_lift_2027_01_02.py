@@ -39,7 +39,7 @@ for line in sys.stdin:
         print('{"jsonrpc": "2.0", "id": %d, "result": {"text": "%s"}}' % (m["id"], "a" * 20_000), flush=True)
         continue
     good = json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"content": []}})
-    print("log line " + good if sys.argv[1] in ("mixed", "junk") else good.replace("[]", '"\\\\q"'), flush=True)
+    print("{ log {" * 30 + good if sys.argv[1] in ("mixed", "junk") else good.replace("[]", '"\\\\q"'), flush=True)
 '''
 
 
@@ -103,6 +103,12 @@ def test_a_request_that_could_not_go_out_did_no_work(server):
     assert not failed.value.outcome_unknown
 
 
+def test_a_number_that_json_does_not_have_is_refused_at_once(server):
+    with pytest.raises(McpError, match="not valid JSON") as failed:
+        server("mixed").call_tool("x", {"v": float("nan")}, timeout=20)
+    assert not failed.value.outcome_unknown
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups")
 @pytest.mark.parametrize("main_ends", [False, True])
 def test_a_stop_also_ends_a_child_that_ignores_it(tmp_path, main_ends):
@@ -116,8 +122,7 @@ def test_a_stop_also_ends_a_child_that_ignores_it(tmp_path, main_ends):
     client = StdioMcpClient("s", "x")
     client._proc = proc
     if main_ends:
-        while client._running():
-            time.sleep(0.02)
+        proc.wait(timeout=20)
     client.stop()
     for _ in range(100):  # The system collects the ended child.
         try:
@@ -243,7 +248,8 @@ def test_an_unknown_parameter_is_no_missing_model(fault, tmp_path):
     session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path)))
     assert "available on your" not in session._humanize_pilot_error(fault)
     gone = 'HTTP 404: {"param": "model", "message": "The model x does not exist", "code": "model_not_found"}'
-    assert "available on your" in session._humanize_pilot_error(gone)
+    for text in (gone, "HTTP 400: The requested model is not available. Please try again with another model"):
+        assert "available on your" in session._humanize_pilot_error(text)
 
 
 def test_a_claude_reply_cut_in_a_tool_call_runs_nothing(monkeypatch):

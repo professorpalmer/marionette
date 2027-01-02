@@ -341,7 +341,7 @@ _NATIVE_IMAGE_API_MODES = frozenset({
 def resolve_provider_for_spec(spec: str):
     """Best-effort provider for a driver/pilot spec (mirrors build_pilot routing)."""
     try:
-        from .providers import available_providers, get_provider
+        from .providers import get_provider, resolve_bare_model
     except Exception:
         return None
     raw = ":".join(part.strip() for part in (spec or "").split(":", 1))
@@ -352,14 +352,7 @@ def resolve_provider_for_spec(spec: str):
         # An unknown prefix is part of a bare slug (e.g. OpenRouter ':free').
         if provider is not None:
             return provider
-    candidates = [p for p in available_providers() if raw in p.pilot_models]
-    for preferred in ("openai-codex",):
-        for p in candidates:
-            if p.name == preferred:
-                return p
-    if candidates:
-        return candidates[0]
-    return get_provider("openrouter")
+    return resolve_bare_model(raw)[0] or get_provider("openrouter")
 
 
 # Relays that pick the wire protocol per model, not per provider.
@@ -394,11 +387,12 @@ def _model_id_candidates(provider, model_id: str) -> list:
     from .providers import get_provider
 
     ids = [model_id]
-    if ":" in model_id:
-        ids.append(model_id.split(":", 1)[1])
-    # "openai/gpt-4o:free" is the model "openai/gpt-4o" with a tag.
-    bases = [one.rsplit(":", 1)[0] for one in ids if ":" in one]
-    ids += [base for base in bases if get_provider(base) is None]
+    prefix, _, rest = model_id.partition(":")
+    if rest and get_provider(prefix) is not None:
+        ids.append(rest)
+    if ":" in ids[-1]:
+        # "openai/gpt-4o:free" is the model "openai/gpt-4o" with a tag.
+        ids.append(ids[-1].rsplit(":", 1)[0])
     ids += [one.rsplit("/", 1)[-1] for one in ids]
     if getattr(provider, "name", "") == "opencode-go":
         try:

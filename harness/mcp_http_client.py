@@ -26,6 +26,7 @@ from typing import Dict, List, Optional
 
 from .mcp_client import (
     McpTool,
+    request_text,
     McpError,
     McpRemoteError,
     PROTOCOL_VERSION,
@@ -382,7 +383,7 @@ class HttpMcpClient:
         return self._id
 
     def _post(self, payload: dict, timeout: float) -> Optional[dict]:
-        body = json.dumps(payload).encode()
+        body = request_text(self.name, payload).encode()
         method = payload.get("method")
         headers = {
             "Content-Type": "application/json",
