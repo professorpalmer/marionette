@@ -1154,7 +1154,9 @@ def post_session_queue(body: dict, svc: SessionControlServices, pilot=None) -> t
     rid = (body.get("id") or "").strip() if isinstance(body.get("id"), str) else ""
     if rid:
         with input_publication(pilot):
-            ok = pilot.remove_prompt(rid)
+            # A Stop can move a steer to the queue between the two, so the steers go first.
+            take_back = getattr(pilot, "take_back_steer", None)
+            ok = (callable(take_back) and take_back(rid)) or pilot.remove_prompt(rid)
         return 200, {"ok": bool(ok), "id": rid}
     text = body.get("text") or ""
     if not isinstance(text, str) or (not text.strip() and not body.get("images") and not body.get("documents")):

@@ -2,10 +2,10 @@
 //! It has the bubble of a prompt and a small tag under it. It has no Copy or Edit.
 
 use opencode_kit::model::ToolPayload;
-use rune::{Cursor, El, TextStyle, Tx, col, row, text};
+use rune::{Cursor, El, TextStyle, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
-use crate::mn::{EDGE, EDGE2, MUTED, PANEL, TXT, tone};
+use crate::mn::{EDGE, EDGE2, FAINT, MUTED, PANEL, TXT, tone};
 use crate::palette::Pal;
 use crate::style::{MN_SANS, MN_TRACKING, mn_bubble_pad_x, mn_bubble_pad_y, mn_bubble_radius, mn_color, mn_column_w, mn_rem};
 
@@ -20,7 +20,7 @@ const NOW: TextStyle = TextStyle::new(10.0, 500.0).lh(15.0).tracking(MN_TRACKING
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, payload: &ToolPayload) -> El {
     let input = payload.input();
     let tag = Some(tag(p));
-    bubble(s, p, session, key, input["text"].as_str().unwrap_or(""), input["files"].as_str(), tag)
+    bubble(s, p, session, key, input["text"].as_str().unwrap_or(""), input["files"].as_str(), None, tag)
 }
 
 /// "sent while working".
@@ -40,16 +40,36 @@ pub struct Waiting {
 }
 
 /// The waiting steers, under the work of the turn (React `WaitingSteers`). "Send now" ends the
-/// running step, and the turn reads all of them at once.
+/// running step, and the turn reads all of them at once. The X takes one back.
 pub fn waiting<S: TimelineHost>(s: &S, p: &Pal, session: &str) -> Option<El> {
     let list = s.waiting_steers(session);
     let last = list.len().checked_sub(1)?;
     let sending = list.iter().any(|w| w.sending);
     let rows = list.into_iter().enumerate().map(|(i, w)| {
-        let foot = (i == last).then(|| send_now::<S>(w.id.clone(), sending));
-        bubble(s, p, session, &format!("wait-{}", w.id), &w.text, w.files.as_deref(), foot)
+        // "Send now" sends all of them, so there is one.
+        let now = (i == last).then(|| send_now::<S>(w.id.clone(), sending));
+        let back = (!sending).then(|| take_back::<S>(w.id.clone()));
+        bubble(s, p, session, &format!("wait-{}", w.id), &w.text, w.files.as_deref(), back, now)
     });
     Some(col().key("waiting-steers").w_full().children(rows))
+}
+
+/// A quiet X at the left of the bubble. It shows while the pointer is on the line of the message.
+/// The area for a press is larger than the X.
+fn take_back<S: TimelineHost>(id: String) -> El {
+    row()
+        .key("take-back")
+        .role("button")
+        .label("Take back")
+        .help("Take this message back. It goes into the message box.")
+        .size(20.0, 24.0)
+        .center()
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .hover_group_pointer()
+        .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
+        .child(icon(&crate::mn::plan::X, 9.0).color(tone(FAINT, 1.0)).group_color(tone(TXT, 1.0)))
+        .on_press(move |s: &mut S, tx: &mut Tx| s.take_back_steer(&id, tx))
 }
 
 fn send_now<S: TimelineHost>(id: String, sending: bool) -> El {
@@ -77,8 +97,9 @@ fn send_now<S: TimelineHost>(id: String, sending: bool) -> El {
         .on_press(move |s: &mut S, tx: &mut Tx| s.send_steer_now(&id, tx))
 }
 
-/// The bubble with its files, and `foot` under it.
-fn bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, body: &str, files: Option<&str>, foot: Option<El>) -> El {
+/// The bubble with its files, `side` at its left and `foot` under it.
+#[allow(clippy::too_many_arguments)]
+fn bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, body: &str, files: Option<&str>, side: Option<El>, foot: Option<El>) -> El {
     // React: `rounded-xl px-3 py-1 max-w-[85%] text-ui-13 leading-relaxed border bg-accent2
     // border-edge/30`. The 1 px border does not add to Rune's layout, so the padding takes it.
     // The bubble is then 51.8 px tall for two lines, as in React.
@@ -122,6 +143,6 @@ fn bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, body: &str,
         .w_full()
         .gap(mn_rem(0.125))
         .py(mn_rem(0.25))
-        .child(row().w_full().justify_end().child(bubble))
+        .child(row().key("line").w_full().justify_end().center_y().hover_group_pointer().children(side).child(bubble))
         .children(foot.map(|f| row().w_full().justify_end().child(f)))
 }

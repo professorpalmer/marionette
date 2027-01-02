@@ -56,6 +56,18 @@ def test_a_stop_keeps_each_waiting_message(busy):
     assert busy.handoff_prompt() == {}
 
 
+def test_a_waiting_message_can_be_taken_back(busy):
+    ids = [steer(busy, text) for text in ("one", "two")]
+    svc = services(busy)
+    assert post_session_queue({"id": ids[0]}, svc)[1]["ok"] is True
+    assert texts(queue(busy)["steers"]) == ["two"]
+    assert busy.drain_steer() == ["two"]
+    # The turn has the second one. It is too late.
+    assert post_session_queue({"id": ids[1]}, svc)[1]["ok"] is False
+    busy.interrupt()
+    assert queue(busy)["held_items"] == []
+
+
 def test_a_held_message_can_go_or_leave(busy):
     ids = [steer(busy, text) for text in ("one", "two", "three")]
     busy.interrupt()

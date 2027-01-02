@@ -116,6 +116,18 @@ class SteerMixin:
             receipts = {r['id']: r for r in session_input_store(self).list()}
             return [self._receipt_fields(receipts[i], receipts[i]['original_text']) for i in waiting if i in receipts]
 
+    def take_back_steer(self, input_id: str) -> bool:
+        """The user takes a waiting steer back. False when the turn already read it."""
+        from .input_receipts import session_input_store
+        with self._steer_lock:
+            store = self._action_store()
+            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in store):
+                return False
+            # The receipt first: a write that fails leaves the steer where it is.
+            session_input_store(self).transition(input_id, 'dropped', 'taken_back')
+            store.remove(input_id)
+            return True
+
     def send_steer_now(self, input_id: str) -> bool:
         """The turn reads its waiting steers at once: the running step ends, the turn goes on.
 

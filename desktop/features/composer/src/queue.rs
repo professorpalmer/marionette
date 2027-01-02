@@ -163,24 +163,32 @@ pub fn parse_items(v: &Value) -> Vec<Item> {
     if v["ok"] != true || v["available"] == false {
         return Vec::new();
     }
-    let found = receipts(v);
-    let mut out = Vec::new();
-    for (list, wait) in [("items", Wait::Turn), ("held_items", Wait::Held)] {
-        for i in v[list].as_array().into_iter().flatten() {
-            let Some(id) = i["id"].as_str().map(str::to_owned) else { continue };
-            let image_paths = strings(&i["images"]);
-            out.push(Item {
-                receipt: found.iter().find(|r| r.id == id).cloned(),
-                text: i["text"].as_str().unwrap_or_default().to_owned(),
-                images: image_paths.len(),
-                image_paths,
-                document_refs: strings(&i["documents"]),
-                wait,
-                id,
-            });
-        }
-    }
+    let mut out = rows(v, "items", Wait::Turn);
+    out.extend(rows(v, "held_items", Wait::Held));
     out
+}
+
+/// The message `id` that the running turn did not read yet, for [`Op::Edit`].
+pub fn steer(v: &Value, id: &str) -> Option<Item> {
+    rows(v, "steers", Wait::Turn).into_iter().find(|i| i.id == id)
+}
+
+fn rows(v: &Value, list: &str, wait: Wait) -> Vec<Item> {
+    let found = receipts(v);
+    let item = |i: &Value| {
+        let id = i["id"].as_str()?.to_owned();
+        let image_paths = strings(&i["images"]);
+        Some(Item {
+            receipt: found.iter().find(|r| r.id == id).cloned(),
+            text: i["text"].as_str().unwrap_or_default().to_owned(),
+            images: image_paths.len(),
+            image_paths,
+            document_refs: strings(&i["documents"]),
+            wait,
+            id,
+        })
+    };
+    v[list].as_array().into_iter().flatten().filter_map(item).collect()
 }
 
 /// The items of the queue read of the active session. A failed or loading read has none.

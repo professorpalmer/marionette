@@ -352,6 +352,8 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// "Send now" under a waiting steer: the running step ends, and the turn reads the steers.
     fn send_steer_now(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// The X under a waiting steer: it goes back into the message box.
+    fn take_back_steer(&mut self, _id: &str, _tx: &mut Tx) {}
     /// "Dismiss plan": the host posts `/todo clear` to `/api/session/todo`.
     fn dismiss_plan(&mut self, _session: &str, _tx: &mut Tx) {}
     /// A press on the chip of nested session `child` in the plan card: open that session.
