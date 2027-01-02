@@ -74,6 +74,7 @@ from .pilot import (
 from .wiki import WikiClient
 from .history_display import display_from_history
 from .text_clean import clean_say, replace_lone_surrogates, replace_lone_surrogates_in_json
+from .agent_work import while_agent_works
 from .checkpoints import CheckpointStore
 from .tool_dispatch import (
     ToolDispatchMixin,
@@ -807,6 +808,11 @@ _QUOTED_MISSING_MODEL = re.compile(
 _BAD_KEY = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key|\bapi key not valid")
 _MISSING_TOOL = re.compile(
     r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
+)
+# The fault names a parameter of the request and not the model.
+_PARAMETER_FAULT = re.compile(
+    r"\b(?:unknown|unsupported|unrecognized|invalid)(?: \w+)? (?:param(?:eter)?|argument|field|option)s?\b"
+    r"|\b(?:parameter|argument|field|option)s?\b[^.]{0,80}\bdoes(?: not|n't) exist"
 )
 
 # An Autopilot run stops after this many rounds in a row that end with an error.
@@ -2338,6 +2344,7 @@ class ConversationalSession(
             self._checkpoints = store
         return store if getattr(store, "_enabled", False) else None
 
+    @while_agent_works
     def _restore_workspace_for_rewind(self, user_ordinal: int) -> dict:
         """Restore workspace files for edit-prior rewind, or report honesty.
 
@@ -2370,6 +2377,7 @@ class ConversationalSession(
                 checkpoint_id,
                 session_id=sid,
                 expected_repo=store.repo,
+                keep=frozenset(store.user_changed_files(user_ordinal, session_id=sid)),
             )
         except Exception as exc:
             return {
@@ -2381,6 +2389,16 @@ class ConversationalSession(
             }
         if not result.get("ok"):
             err = result.get("error") or "restore failed"
+            if result.get("disk_changed"):
+                return {
+                    **empty,
+                    "auto_snapshot_id": result.get("auto_snapshot_id"),
+                    "disk_after": store.files_now(),
+                    "workspace_notice": (
+                        "Transcript rewound, but the workspace restore stopped in the middle "
+                        f"({err}). Some files changed. Cancel brings them back."
+                    ),
+                }
             return {
                 **empty,
                 "workspace_notice": (
@@ -2392,7 +2410,9 @@ class ConversationalSession(
             "workspace_restored": True,
             "checkpoint_id": checkpoint_id,
             "auto_snapshot_id": result.get("auto_snapshot_id"),
+            "disk_after": store.files_now(),
             "restored_files": list(result.get("restored_files") or []),
+            "kept_files": list(result.get("kept_files") or []),
             "workspace_notice": None,
         }
 
@@ -2516,7 +2536,7 @@ class ConversationalSession(
             "user_ordinal": resolved_ordinal,
             "prefill": prefill,
             "workspace_auto_snapshot_id": workspace.get("auto_snapshot_id"),
-            "workspace_restored": bool(workspace.get("workspace_restored")),
+            "workspace_disk_after": workspace.get("disk_after"),
         }
 
         self._display_transcript = display[:display_index]
@@ -2530,10 +2550,13 @@ class ConversationalSession(
             self.pilot._harness_session_id = None
 
         removed = len(display) - display_index
+        kept = list(workspace.get("kept_files") or [])
         if workspace.get("workspace_restored"):
+            more = f" and {len(kept) - 3} more" if len(kept) > 3 else ""
             notice = (
                 f"Editing from that message ({removed} turn item(s) set aside; "
                 "workspace restored to that turn's checkpoint). "
+                + (f"Kept as they are, because they changed after that turn: {', '.join(kept[:3])}{more}. " if kept else "") +
                 "Resubmit the edited text to start a new turn, or Cancel to restore."
             )
         else:
@@ -2564,6 +2587,7 @@ class ConversationalSession(
             "workspace_restored": bool(workspace.get("workspace_restored")),
             "checkpoint_id": workspace.get("checkpoint_id"),
             "restored_files": list(workspace.get("restored_files") or []),
+            "kept_files": kept,
         }
 
     def rewind_to_display_index(self, display_index: int) -> dict:
@@ -2584,6 +2608,7 @@ class ConversationalSession(
                 ordinal += 1
         return {"ok": False, "error": "can only rewind from a user message"}
 
+    @while_agent_works
     def restore_rewind_stash(self) -> dict:
         """Restore the transcript tail saved by the last successful rewind.
 
@@ -2609,14 +2634,17 @@ class ConversationalSession(
         })
         workspace_restored = False
         auto_id = stash.get("workspace_auto_snapshot_id")
-        if auto_id and stash.get("workspace_restored"):
+        if auto_id:
             store = self._checkpoint_store_for_repo()
             if store is not None:
                 try:
+                    # A file that the user changed after the rewind stays.
+                    after = stash.get("workspace_disk_after")
                     wr = store.restore(
                         str(auto_id),
                         session_id=self.harness_session_id or None,
                         expected_repo=store.repo,
+                        keep=frozenset(store.changed_since(after)) if after else frozenset(),
                     )
                     workspace_restored = bool(wr.get("ok"))
                 except Exception:
@@ -3777,6 +3805,8 @@ class ConversationalSession(
             getattr(self, '_display_transcript', None) or (),
             str(getattr(getattr(self, 'config', None), 'driver', '') or ''),
         )
+        from .vision import outbound_without_images
+        outbound = outbound_without_images(self, outbound)
         # These fields are ours. A strict server refuses a field that it does not know.
         private = ('input_id', 'input_ids', 'source', 'secret_request_resume')
         outbound = [{key: value for key, value in message.items()
@@ -4140,6 +4170,10 @@ class ConversationalSession(
         except Exception:
             cls = None
 
+        if _ec.is_certificate_fault(s):
+            return ("pilot: the security certificate of the provider address did not pass the check, so nothing "
+                    "was sent. A proxy, a VPN, a security program or a wrong computer clock can cause this." + tail)
+
         # A model id the provider serves only on another endpoint (OpenRouter
         # ":batch" variants serve /api/v1/batches, not chat).
         if "cannot be used with the" in low and "endpoint" in low:
@@ -4191,9 +4225,7 @@ class ConversationalSession(
         model_signals = ("does not exist", "no access", "not authorized",
                          "not permitted", "does not have access",
                          "do not have access", "don't have access",
-                         "model not found", "unknown model")
-        # "invalid model parameter temperature" names a parameter, not the model.
-        invalid_model = _re.search(r"\binvalid model\b(?!\s+param)", low)
+                         "model not found", "unknown model", "invalid model")
         # "temporarily unavailable", "try again later" or a 5xx is a transient
         # fault, not a plan gap. "Try again with another model" is one.
         transient = (
@@ -4202,8 +4234,8 @@ class ConversationalSession(
         )
         names_model = "model" in low and (
             any(sig in low for sig in model_signals)
-            or invalid_model
             or "unavailable" in low
+            or _re.search(r"\bmodel\b[^.]{0,80}\bnot available\b", low)
             or _QUOTED_MISSING_MODEL.search(low)
             or status == 404
         )
@@ -4213,7 +4245,8 @@ class ConversationalSession(
         bad_key = status == 401 and _BAD_KEY.search(low)
         if (names_model and status != 429 and not transient and not bad_key
                 and getattr(cls, "name", "") not in ("QUOTA", "CONTEXT_OVERFLOW")
-                and not _MISSING_TOOL.search(low)):
+                and not _MISSING_TOOL.search(low)
+                and ("model_not_found" in low or not _PARAMETER_FAULT.search(low))):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
                     f"API key or plan. Switch to a model your key includes (model "
@@ -4539,6 +4572,7 @@ class ConversationalSession(
             self._accumulate_session_meters(cache_read_tokens=sum_cached)
         return (sum_in, sum_out, sum_cached)
 
+    @while_agent_works
     def _apply_worker_patch(
         self, artifacts: list, job_id: str = "", repo: str = "",
     ) -> tuple[bool, list[str], str]:

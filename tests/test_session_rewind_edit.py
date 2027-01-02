@@ -5,6 +5,7 @@ import os
 import subprocess
 import types
 
+from harness.agent_work import agent_starts, agent_stops
 from harness.checkpoints import CheckpointStore
 from harness.conversation import ConversationalSession
 
@@ -213,3 +214,106 @@ def test_rewind_hint_mismatch_picks_nearest_matching_row(tmp_path):
     # A hint no row shows keeps the ordinal row.
     s.restore_rewind_stash()
     assert s.rewind_to_user_ordinal(1, text_hint="edited elsewhere")["prefill"] == "other"
+
+
+def _turns(s, count):
+    s._display_transcript = [
+        {"type": "message", "role": role, "text": f"{role} {n}"} for n in range(count) for role in ("user", "assistant")]
+    s._history = [{"role": "system", "content": "sys"}] + [
+        {"role": row["role"], "content": row["text"]} for row in s._display_transcript]
+
+
+def _agent_turn(s, ordinal, work):
+    agent_starts(s)
+    s._checkpoints.snapshot(label="t", trigger="write_file", session_id=s.harness_session_id, user_ordinal=ordinal)
+    work()
+    agent_stops(s)
+
+
+def test_a_rewind_keeps_what_the_user_changed_after_a_turn(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 2)
+    _agent_turn(s, 0, lambda: [(repo / name).write_text("agent\n") for name in ("a.txt", "b.txt", "tracked.txt")])
+    (repo / "b.txt").write_text("user between turns\n")
+    _agent_turn(s, 1, lambda: (repo / "c.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    (repo / "tracked.txt").write_text("user\n")
+
+    res = s.rewind_to_user_ordinal(1)
+    assert res["kept_files"] == ["mine.txt", "tracked.txt"]
+    assert "mine.txt" in res["notice"]
+    assert not (repo / "c.txt").exists() and (repo / "a.txt").exists()
+
+    # A second step back takes the work of the agent, not our own restore and not the user's files.
+    res = s.rewind_to_user_ordinal(0)
+    assert res["kept_files"] == ["b.txt", "mine.txt", "tracked.txt"]
+    assert not (repo / "a.txt").exists()
+    assert (repo / "b.txt").read_text() == "user between turns\n"
+    assert (repo / "tracked.txt").read_text() == "user\n"
+
+
+def test_the_work_of_the_user_survives_a_replaced_turn(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 2)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    _agent_turn(s, 1, lambda: (repo / "b.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    s.rewind_to_user_ordinal(1)
+    (repo / "later.txt").write_text("user\n")
+    s._checkpoints.forget_turns_from(1, session_id=s.harness_session_id)
+    _turns(s, 2)
+    _agent_turn(s, 1, lambda: (repo / "b.txt").write_text("agent again\n"))
+
+    assert s.rewind_to_user_ordinal(0)["kept_files"] == ["later.txt", "mine.txt"]
+    assert not (repo / "a.txt").exists() and not (repo / "b.txt").exists()
+
+
+def test_a_start_too_slow_to_record_loses_no_work_of_the_user(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 1)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    (repo / "mine.txt").write_text("user\n")
+    store = s._checkpoints
+    with monkeypatch.context() as slow:
+        slow.setattr(store, "_write_worktree_tree", _too_slow)
+        agent_starts(s)
+    monkeypatch.setattr("harness.checkpoints._TOO_SLOW_UNTIL", {})
+    agent_stops(s)
+    assert s.rewind_to_user_ordinal(0)["kept_files"] == ["mine.txt"]
+
+
+def _too_slow():
+    raise subprocess.TimeoutExpired("git", 1)
+
+
+def test_cancel_brings_back_a_restore_that_stopped_in_the_middle(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(str(repo))
+    s = _sess(tmp_path, repo=str(repo))
+    _turns(s, 1)
+    _agent_turn(s, 0, lambda: (repo / "a.txt").write_text("agent\n"))
+    real = subprocess.run
+
+    def run(argv, *a, **k):
+        if "checkout" in argv:
+            return subprocess.CompletedProcess(argv, 1, b"", b"disk full")
+        return real(argv, *a, **k)
+    with monkeypatch.context() as broken:
+        broken.setattr(subprocess, "run", run)
+        res = s.rewind_to_user_ordinal(0)
+    assert not res["workspace_restored"] and "Cancel brings them back" in res["notice"]
+    assert not (repo / "a.txt").exists()
+    (repo / "mine.txt").write_text("user, after the rewind\n")
+    assert s.restore_rewind_stash()["workspace_restored"]
+    assert (repo / "a.txt").read_text() == "agent\n"
+    assert (repo / "mine.txt").read_text() == "user, after the rewind\n"

@@ -41,8 +41,12 @@ from pmharness.stream_snapshot import absorb_stream_snapshot
 from .metering import metered
 from .tool_args import settle_tool_arguments
 
-_SUCCESS_CHAT_FINISH = frozenset({"stop", "stop_sequence", "end_turn"})
-_TOOL_CHAT_FINISH = frozenset({"tool_calls", "function_call"})
+_SUCCESS_CHAT_FINISH = frozenset({"stop", "stop_sequence", "end_turn", "eos", "end"})
+_TOOL_CHAT_FINISH = frozenset({"tool_calls", "tool_call", "function_call"})
+# The provider ended the reply for a fault on its side, so the same request can
+# work a moment later (list from Hermes Agent, MIT, Nous Research).
+_FAULT_CHAT_FINISH = frozenset({
+    "insufficient_system_resource", "aborted", "network_error", "error_finish"})
 
 # llama-server sends one progress chunk per prompt batch while it reads a long
 # prompt and emits no tokens. The drain needs a sign of life well inside its
@@ -204,8 +208,15 @@ def _openai_chat_terminal(
         return "content_filter", f"OpenAI chat finished with finish_reason={finish_raw}"
     if finish in _INCOMPLETE_CHAT_FINISH:
         return "incomplete", f"OpenAI chat finished with finish_reason={finish_raw}"
+    if executable and incomplete_tools and finish in _TOOL_CHAT_FINISH | _SUCCESS_CHAT_FINISH:
+        # A part of the calls must not run while the cut one gets lost.
+        return (
+            "incomplete",
+            f"OpenAI chat finished with finish_reason={finish_raw} "
+            "but one of the tool calls was truncated, please retry",
+        )
     if finish in _TOOL_CHAT_FINISH:
-        if incomplete_tools and not executable:
+        if incomplete_tools:
             return (
                 "incomplete",
                 f"OpenAI chat finished with finish_reason={finish_raw} "
@@ -228,6 +239,8 @@ def _openai_chat_terminal(
                 "but tool arguments were truncated",
             )
         return "stop", None
+    if finish.replace("-", "_") in _FAULT_CHAT_FINISH:
+        return "error", f"the provider stopped for a fault on its side (finish_reason={finish_raw}), please retry"
     if finish_raw:
         return (
             "incomplete",

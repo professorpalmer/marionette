@@ -26,6 +26,7 @@ def test_stdio_mcp_client_env_filtering(mock_popen):
 
         mock_proc = MagicMock()
         mock_proc.poll.return_value = None
+        mock_proc.returncode = None
         # One handshake line, then EOF. A constant return_value would feed the
         # client's daemon _read_loop the same line forever -- an infinite hot
         # loop mutating Mock state from a background thread that has crashed

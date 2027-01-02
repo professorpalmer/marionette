@@ -341,23 +341,18 @@ _NATIVE_IMAGE_API_MODES = frozenset({
 def resolve_provider_for_spec(spec: str):
     """Best-effort provider for a driver/pilot spec (mirrors build_pilot routing)."""
     try:
-        from .providers import available_providers, get_provider
+        from .providers import get_provider, resolve_bare_model
     except Exception:
         return None
-    raw = (spec or "").strip()
+    raw = ":".join(part.strip() for part in (spec or "").split(":", 1))
     if not raw:
         return None
     if ":" in raw:
-        pname, _model = raw.split(":", 1)
-        return get_provider(pname)
-    candidates = [p for p in available_providers() if raw in p.pilot_models]
-    for preferred in ("openai-codex",):
-        for p in candidates:
-            if p.name == preferred:
-                return p
-    if candidates:
-        return candidates[0]
-    return get_provider("openrouter")
+        provider = get_provider(raw.split(":", 1)[0])
+        # An unknown prefix is part of a bare slug (e.g. OpenRouter ':free').
+        if provider is not None:
+            return provider
+    return resolve_bare_model(raw)[0] or get_provider("openrouter")
 
 
 # Relays that pick the wire protocol per model, not per provider.
@@ -389,14 +384,21 @@ def wire_api_mode(provider, model_id: str) -> str:
 
 def _model_id_candidates(provider, model_id: str) -> list:
     """Ids under which a metadata source can list *model_id*."""
+    from .providers import get_provider
+
     ids = [model_id]
-    if ":" in model_id:
-        ids.append(model_id.split(":", 1)[1])
-    ids.append(ids[-1].rsplit("/", 1)[-1])
+    prefix, _, rest = model_id.partition(":")
+    if rest and get_provider(prefix) is not None:
+        ids.append(rest)
+    if ":" in ids[-1]:
+        # "openai/gpt-4o:free" is the model "openai/gpt-4o" with a tag.
+        ids.append(ids[-1].rsplit(":", 1)[0])
+    ids += [one.rsplit("/", 1)[-1] for one in ids]
     if getattr(provider, "name", "") == "opencode-go":
         try:
             from .opencode_go import flash_model_keys
-            ids.extend(sorted(flash_model_keys(ids[-1])))
+            for one in list(ids):
+                ids.extend(sorted(flash_model_keys(one)))
         except Exception:
             pass
     seen: list = []
@@ -458,18 +460,7 @@ def _catalog_has_vision(model_id: str) -> Optional[bool]:
         from pmharness.registry import _entry
     except Exception:
         return None
-    candidates = [model_id]
-    if ":" in model_id:
-        bare = model_id.split(":", 1)[1]
-        candidates.append(bare)
-        candidates.append(bare.split("/")[-1])
-    if "/" in model_id:
-        candidates.append(model_id.split("/")[-1])
-    seen = set()
-    for candidate in candidates:
-        if not candidate or candidate in seen:
-            continue
-        seen.add(candidate)
+    for candidate in _model_id_candidates(None, model_id):
         try:
             return bool(_entry(candidate).get("vision", False))
         except Exception:
@@ -549,6 +540,8 @@ def pilot_supports_native_images(
         return stated
 
     model_id = (model or getattr(real, "model", "") or "").strip()
+    if (str(getattr(provider, "name", "") or ""), model_id) in _REFUSED_IMAGES:
+        return False
     api_mode = wire_api_mode(provider, model_id)
     if api_mode and api_mode not in _NATIVE_IMAGE_API_MODES:
         return False
@@ -576,6 +569,61 @@ def pilot_supports_native_images(
     if api_mode in ("anthropic_messages", "gemini_native") and model_id:
         return True
     return False
+
+
+# Models that refused pictures in this run of the app, as (provider, model).
+# The catalogs can be wrong about a model, and its own answer is not.
+_REFUSED_IMAGES: set = set()
+IMAGE_NOT_SENT = "[picture not shown: this model takes no pictures. Do not guess what it shows.]"
+
+
+def _has_images(messages) -> bool:
+    return any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for message in messages if isinstance(message, dict) and isinstance(message.get("content"), list)
+        for part in message["content"])
+
+
+def _pilot_route(session) -> tuple:
+    provider = resolve_provider_for_spec(getattr(getattr(session, "config", None), "driver", "") or "")
+    return provider, str(getattr(getattr(session, "pilot", None), "model", "") or "")
+
+
+def note_images_refused(session, error: str) -> bool:
+    """Remember that the pilot refused pictures. True when a new try without them can help."""
+    from pmharness.drivers.error_classifier import refuses_images
+    from pmharness.drivers.retry import extract_status
+
+    if not refuses_images(extract_status(error), error) or not _has_images(session._history):
+        return False
+    provider, model = _pilot_route(session)
+    key = (str(getattr(provider, "name", "") or ""), model)
+    if key in _REFUSED_IMAGES or pilot_image_input_override():
+        return False
+    _REFUSED_IMAGES.add(key)
+    return True
+
+
+def outbound_without_images(session, messages: list) -> list:
+    """*messages* with a text in place of each picture, when the pilot takes none.
+
+    Only the copy for the provider changes. The chat keeps its pictures, and a
+    model with vision sees them again (idea from Nola and a0lite).
+    """
+    if not _has_images(messages):
+        return messages
+    provider, model = _pilot_route(session)
+    stated = pilot_image_input_override()
+    refused = (str(getattr(provider, "name", "") or ""), model) in _REFUSED_IMAGES
+    if stated or not (refused or stated is False or model_image_input(provider, model) is False):
+        return messages
+    return [
+        {**message, "content": [
+            {"type": "text", "text": IMAGE_NOT_SENT}
+            if isinstance(part, dict) and part.get("type") == "image_url" else part
+            for part in message["content"]]}
+        if isinstance(message.get("content"), list) else message
+        for message in messages]
 
 
 def native_multimodal_user_content(text: str, image_paths: list) -> list:

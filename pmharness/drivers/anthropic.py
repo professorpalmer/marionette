@@ -890,6 +890,7 @@ class AnthropicDriver(CacheRefreshDriver):
         native_blocks: dict = {}
         usage_fields = _anthropic_usage_fields({})
         stop_reason = ""
+        ended = False
         life = _SignOfLife(on_wait_notice)
 
         try:
@@ -1013,6 +1014,9 @@ class AnthropicDriver(CacheRefreshDriver):
                         if sr:
                             stop_reason = sr
 
+                    elif etype == "message_stop":
+                        ended = True
+
                     elif etype == "error":
                         err = evt.get("error") or {}
                         return DriverResponse(
@@ -1053,6 +1057,18 @@ class AnthropicDriver(CacheRefreshDriver):
 
         latency = (time.time() - t0) * 1000.0
         full_text = "".join(full_text_pieces)
+
+        if tool_blocks and not stop_reason and not ended:
+            # The connection closed inside the reply: a tool call in it can be
+            # half a call, and it must not run (idea from Hermes Agent, MIT).
+            return DriverResponse(
+                text=strip_think_blocks(full_text), model=self.name,
+                error="Anthropic stream was interrupted before the tool call was complete",
+                latency_ms=latency,
+                meta={"stream_started": True, "incomplete_tool_calls": [
+                    {"id": tb["id"], "type": "function", "function": {"name": tb["name"], "arguments": tb["args"]}}
+                    for _idx, tb in sorted(tool_blocks.items())]},
+            )
 
         tool_calls = []
         for idx in sorted(tool_blocks.keys()):

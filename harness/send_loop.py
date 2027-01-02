@@ -41,6 +41,7 @@ from typing import Any, Generator, Iterator, Optional
 
 from ._exec import _puppetmaster_available, _puppetmaster_cmd  # noqa: F401 — test patch surface
 from ._exec import module_argv
+from .agent_work import agent_stops
 from .pilot import (
     PilotError,
     parse_pilot_turn,
@@ -377,6 +378,15 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
 
     from pmharness.drivers.retry import extract_status
 
+    from .vision import note_images_refused
+
+    if note_images_refused(session, str(resp.error)):
+        from .conversation import ConvEvent
+
+        yield ConvEvent("notice", {
+            "message": "This model takes no pictures. I send the request again without them.",
+            "reason": "images_refused"})
+        return PROVIDER_ATTEMPT_RETRY
     err_cls = error_classifier.classify(extract_status(str(resp.error)), resp.error)
     if err_cls == error_classifier.ErrorClass.CONTEXT_OVERFLOW:
         retry = yield from iter_overflow_byte_recovery(
@@ -1148,6 +1158,7 @@ class SendLoopMixin:
                     else:
                         self._history[0]["content"] = original_sys
             reset_turn_id(_turn_token)
+            agent_stops(self)
             self._release_busy(busy_gen)
             if cache_controller:
                 cache_controller.foreground_end()

@@ -183,7 +183,7 @@ def test_stop_ends_a_call_over_http_and_the_server_stays_connected(silent):
 def test_stop_ends_a_call_to_a_program_and_tells_it(monkeypatch):
     client = StdioMcpClient("s", "unused")
     sent = []
-    monkeypatch.setattr(client, "_send", sent.append)
+    monkeypatch.setattr(client, "_send", lambda payload, rid=None: sent.append(payload))
     seconds, result = _seconds_to_stop(
         lambda: client.call_tool("t", {}, timeout=_LIMIT),
         lambda: _until(lambda: client._pending))

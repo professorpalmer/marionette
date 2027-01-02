@@ -14,6 +14,7 @@ Public orchestration stays on ``SendLoopMixin``; this helper takes an explicit
 import os
 from typing import Any, Iterator
 
+from .agent_work import agent_starts
 from .answer_keys import answer_key_refusal
 from .diag import note as _diag_note
 from .pilot import InvalidAction, is_invalid_action
@@ -326,6 +327,8 @@ def _execute_turn_actions(
         # turns, and call_id carries the provider's id separately.
         _tcid = str(getattr(act, "tool_call_id", None) or "").strip()
         aid = _session_action_id(session, _tcid or f"a{action_seq}")
+        if act.kind not in READ_ONLY_KINDS and act.kind not in _KEEPS_WORKSPACE_KINDS:
+            agent_starts(session)
         if _note_started is not None:
             # From here the call can have side effects. A lost result must
             # tell the model to check state before a rerun.
